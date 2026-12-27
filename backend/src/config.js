@@ -2,7 +2,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_HOST = '127.0.0.1';
-const DEFAULT_PORT = 3001;
+const DEFAULT_PORT = 3000;
 const MIN_PORT = 1;
 const MAX_PORT = 65535;
 
@@ -21,15 +21,37 @@ function parsePort(rawValue) {
   return parsed;
 }
 
+function parseBooleanEnv(rawValue, defaultValue = false) {
+  if (rawValue === undefined || rawValue.trim() === '') {
+    return defaultValue;
+  }
+  const normalized = rawValue.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') {
+    return true;
+  }
+  if (normalized === 'false' || normalized === '0') {
+    return false;
+  }
+  throw new Error(
+    `Invalid boolean environment value "${rawValue}". Expected "true", "false", "1", or "0".`
+  );
+}
+
 const resolvedDbPath =
   process.env.DB_PATH?.trim() ||
   fileURLToPath(new URL('../../data/store.db', import.meta.url));
+
+const resolvedFrontendDistDir =
+  process.env.FRONTEND_DIST_DIR?.trim() ||
+  fileURLToPath(new URL('../../frontend/dist', import.meta.url));
 
 export const config = Object.freeze({
   host: process.env.HOST?.trim() || DEFAULT_HOST,
   port: parsePort(process.env.PORT),
   dbPath: resolvedDbPath,
   backupsDir: resolve(dirname(resolvedDbPath), 'backups'),
+  frontendDistDir: resolvedFrontendDistDir,
+  seedSampleData: parseBooleanEnv(process.env.SEED_SAMPLE_DATA, false),
   sqliteBusyTimeoutMs: 5000,
   shutdownTimeoutMs: 5000,
   httpHeadersTimeoutMs: 10000,

@@ -252,6 +252,15 @@ const MIGRATIONS = [
         ON fiado_ledger (created_at, entry_type);
     `,
   },
+  {
+    version: 5,
+    name: '005_product_min_stock',
+    sql: `
+      ALTER TABLE products
+        ADD COLUMN min_stock_amount INTEGER
+        CHECK (min_stock_amount IS NULL OR min_stock_amount > 0);
+    `,
+  },
 ];
 
 /**

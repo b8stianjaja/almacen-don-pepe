@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 
 const FRONTEND_HOST = '127.0.0.1';
 const FRONTEND_PORT = 5173;
-const BACKEND_TARGET = 'http://127.0.0.1:3001';
+const BACKEND_TARGET = 'http://127.0.0.1:3000';
 
 export default defineConfig({
   plugins: [react()],

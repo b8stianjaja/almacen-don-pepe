@@ -17,6 +17,10 @@ function mapProductRow(row) {
     salePriceClp: Number(row.sale_price_clp),
     costClp: Number(row.cost_clp),
     stockAmount: Number(row.stock_amount ?? 0),
+    minStockAmount:
+      row.min_stock_amount === null || row.min_stock_amount === undefined
+        ? null
+        : Number(row.min_stock_amount),
     quickAccess: Number(row.quick_access) === 1,
     active: Number(row.active) === 1,
     updatedByOperatorId:
@@ -71,6 +75,7 @@ export function listProducts(
         sale_price_clp,
         cost_clp,
         stock_amount,
+        min_stock_amount,
         quick_access,
         active,
         updated_by_operator_id,
@@ -115,6 +120,7 @@ export function getProductById(db, id) {
         sale_price_clp,
         cost_clp,
         stock_amount,
+        min_stock_amount,
         quick_access,
         active,
         updated_by_operator_id,
@@ -142,6 +148,7 @@ export function getProductByBarcode(db, barcode) {
         sale_price_clp,
         cost_clp,
         stock_amount,
+        min_stock_amount,
         quick_access,
         active,
         updated_by_operator_id,
@@ -175,12 +182,13 @@ export function createProduct(db, input) {
             pricing_mode,
             sale_price_clp,
             cost_clp,
+            min_stock_amount,
             quick_access,
             active,
             updated_by_operator_id,
             created_at,
             updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `
         )
         .run(
@@ -190,6 +198,7 @@ export function createProduct(db, input) {
           input.pricingMode,
           input.salePriceClp,
           input.costClp,
+          input.minStockAmount,
           input.quickAccess,
           input.active,
           input.operatorId,
@@ -260,6 +269,7 @@ export function updateProduct(db, id, input) {
           pricing_mode = ?,
           sale_price_clp = ?,
           cost_clp = ?,
+          min_stock_amount = ?,
           quick_access = ?,
           active = ?,
           updated_by_operator_id = ?,
@@ -273,6 +283,7 @@ export function updateProduct(db, id, input) {
         input.pricingMode,
         input.salePriceClp,
         input.costClp,
+        input.minStockAmount,
         input.quickAccess,
         input.active,
         nextUpdatedByOperatorId,

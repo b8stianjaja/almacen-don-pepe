@@ -3,19 +3,25 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from './migrations.js';
 import {
-  seedInitialOperatorsIfEmpty,
+  seedDefaultOperatorIfEmpty,
   seedInitialProductsIfEmpty,
 } from './seed.js';
 
 let dbInstance = null;
 
 /**
- * Opens the local SQLite database, applies mandatory PRAGMAs, runs migrations, and seeds initial data if empty.
+ * Opens the local SQLite database, applies mandatory PRAGMAs, runs migrations,
+ * ensures a default admin operator exists if operators is empty, and optionally seeds sample products.
  * @param {string} dbPath
  * @param {number} busyTimeoutMs
+ * @param {{ seedSampleData?: boolean }} [options]
  * @returns {DatabaseSync}
  */
-export function initializeDatabase(dbPath, busyTimeoutMs) {
+export function initializeDatabase(
+  dbPath,
+  busyTimeoutMs,
+  { seedSampleData = false } = {}
+) {
   if (dbInstance !== null) {
     return dbInstance;
   }
@@ -32,8 +38,10 @@ export function initializeDatabase(dbPath, busyTimeoutMs) {
     database.exec('PRAGMA foreign_keys = ON;');
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
     runMigrations(database);
-    seedInitialProductsIfEmpty(database);
-    seedInitialOperatorsIfEmpty(database);
+    seedDefaultOperatorIfEmpty(database);
+    if (seedSampleData) {
+      seedInitialProductsIfEmpty(database);
+    }
   } catch (error) {
     database.close();
     throw error;

@@ -88,9 +88,30 @@ export const MERMA_REASON_LABELS: Record<MermaReason, string> = {
 
 export type StockHealthStatus = 'negative' | 'empty' | 'low' | 'ok';
 
+export function getDefaultMinStockAmount(mode: PricingMode): number {
+  return isWeightedMode(mode)
+    ? LOW_STOCK_GRAMS_THRESHOLD
+    : LOW_STOCK_UNIT_THRESHOLD;
+}
+
+export function getEffectiveMinStockAmount(
+  mode: PricingMode,
+  minStockAmount?: number | null
+): number {
+  if (
+    typeof minStockAmount === 'number' &&
+    Number.isInteger(minStockAmount) &&
+    minStockAmount > 0
+  ) {
+    return minStockAmount;
+  }
+  return getDefaultMinStockAmount(mode);
+}
+
 export function getStockStatus(
   stockAmount: number,
-  mode: PricingMode
+  mode: PricingMode,
+  minStockAmount?: number | null
 ): StockHealthStatus {
   if (stockAmount < 0) {
     return 'negative';
@@ -98,9 +119,7 @@ export function getStockStatus(
   if (stockAmount === 0) {
     return 'empty';
   }
-  const threshold = isWeightedMode(mode)
-    ? LOW_STOCK_GRAMS_THRESHOLD
-    : LOW_STOCK_UNIT_THRESHOLD;
+  const threshold = getEffectiveMinStockAmount(mode, minStockAmount);
   if (stockAmount <= threshold) {
     return 'low';
   }

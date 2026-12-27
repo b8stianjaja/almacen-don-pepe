@@ -7,9 +7,13 @@ import type {
 } from '../types/domain';
 import {
   CATEGORY_LABELS,
+  formatGrams,
   formatPriceWithUnit,
+  formatStockAmount,
+  getDefaultMinStockAmount,
   isWeightedMode,
   parseDigitsToInt,
+  parseWeightInputToGrams,
   PRICING_MODE_LABELS,
 } from '../utils/format';
 
@@ -20,6 +24,8 @@ interface ProductFormModalProps {
   onClose: () => void;
 }
 
+type WeightInputUnit = 'kg' | 'g';
+
 const CATEGORIES: ProductCategory[] = [
   'abarrotes',
   'verduras',
@@ -29,6 +35,20 @@ const CATEGORIES: ProductCategory[] = [
 ];
 
 const PRICING_MODES: PricingMode[] = ['unit', 'weight_g', 'bundle', 'pan'];
+
+function formatInitialMinStockWeight(grams: number): {
+  unit: WeightInputUnit;
+  value: string;
+} {
+  if (grams >= 1000) {
+    const kg = grams / 1000;
+    return {
+      unit: 'kg',
+      value: Number.isInteger(kg) ? String(kg) : String(kg).replace('.', ','),
+    };
+  }
+  return { unit: 'g', value: String(grams) };
+}
 
 export function ProductFormModal({
   open,
@@ -42,6 +62,9 @@ export function ProductFormModal({
   const [pricingMode, setPricingMode] = useState<PricingMode>('unit');
   const [salePriceInput, setSalePriceInput] = useState('');
   const [costInput, setCostInput] = useState('0');
+  const [minStockInput, setMinStockInput] = useState('');
+  const [minStockWeightUnit, setMinStockWeightUnit] =
+    useState<WeightInputUnit>('kg');
   const [quickAccess, setQuickAccess] = useState(false);
   const [active, setActive] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -62,6 +85,21 @@ export function ProductFormModal({
       setPricingMode(editingProduct.pricingMode);
       setSalePriceInput(String(editingProduct.salePriceClp));
       setCostInput(String(editingProduct.costClp));
+      if (editingProduct.minStockAmount !== null) {
+        if (isWeightedMode(editingProduct.pricingMode)) {
+          const formatted = formatInitialMinStockWeight(
+            editingProduct.minStockAmount
+          );
+          setMinStockWeightUnit(formatted.unit);
+          setMinStockInput(formatted.value);
+        } else {
+          setMinStockWeightUnit('kg');
+          setMinStockInput(String(editingProduct.minStockAmount));
+        }
+      } else {
+        setMinStockWeightUnit('kg');
+        setMinStockInput('');
+      }
       setQuickAccess(editingProduct.quickAccess);
       setActive(editingProduct.active);
     } else {
@@ -71,6 +109,8 @@ export function ProductFormModal({
       setPricingMode('unit');
       setSalePriceInput('');
       setCostInput('0');
+      setMinStockInput('');
+      setMinStockWeightUnit('kg');
       setQuickAccess(false);
       setActive(true);
     }
@@ -104,17 +144,50 @@ export function ProductFormModal({
     return null;
   }
 
+  const weighted = isWeightedMode(pricingMode);
   const parsedSalePrice = parseDigitsToInt(salePriceInput);
   const parsedCost = parseDigitsToInt(costInput) ?? 0;
-  const priceLabel = isWeightedMode(pricingMode)
+
+  const trimmedMinStock = minStockInput.trim();
+  const parsedMinStock =
+    trimmedMinStock === ''
+      ? null
+      : weighted
+        ? parseWeightInputToGrams(trimmedMinStock, minStockWeightUnit)
+        : /^\d+$/.test(trimmedMinStock)
+          ? parseDigitsToInt(trimmedMinStock)
+          : null;
+
+  const defaultMinStockLabel = formatStockAmount(
+    getDefaultMinStockAmount(pricingMode),
+    pricingMode
+  );
+
+  const priceLabel = weighted
     ? 'Precio de venta por kilo (CLP)'
     : pricingMode === 'bundle'
       ? 'Precio de venta por atado (CLP)'
       : 'Precio de venta por unidad (CLP)';
 
-  const costLabel = isWeightedMode(pricingMode)
+  const costLabel = weighted
     ? 'Costo referencial por kilo (CLP)'
     : 'Costo referencial (CLP)';
+
+  const minStockLabel = weighted
+    ? minStockWeightUnit === 'kg'
+      ? 'Stock mínimo en kilos (opcional)'
+      : 'Stock mínimo en gramos (opcional)'
+    : pricingMode === 'bundle'
+      ? 'Stock mínimo en atados (opcional)'
+      : 'Stock mínimo en unidades (opcional)';
+
+  const handlePricingModeChange = (nextMode: PricingMode) => {
+    if (isWeightedMode(nextMode) !== weighted) {
+      setMinStockInput('');
+      setMinStockWeightUnit('kg');
+    }
+    setPricingMode(nextMode);
+  };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -130,6 +203,18 @@ export function ProductFormModal({
 
     if (parsedSalePrice === null || parsedSalePrice <= 0) {
       setErrorMessage('Ingrese un precio de venta entero mayor a $0.');
+      return;
+    }
+
+    if (
+      trimmedMinStock !== '' &&
+      (parsedMinStock === null || parsedMinStock <= 0)
+    ) {
+      setErrorMessage(
+        weighted
+          ? 'Ingrese un stock mínimo válido mayor a 0 (ej: 3 kg o 500 g), o déjelo vacío para usar el valor por defecto.'
+          : 'Ingrese un stock mínimo entero mayor a 0, o déjelo vacío para usar el valor por defecto.'
+      );
       return;
     }
 
@@ -152,6 +237,7 @@ export function ProductFormModal({
           pricingMode,
           salePriceClp: parsedSalePrice,
           costClp: parsedCost,
+          minStockAmount: parsedMinStock,
           quickAccess,
           active,
         },
@@ -239,7 +325,7 @@ export function ProductFormModal({
                   const nextCategory = event.target.value as ProductCategory;
                   setCategory(nextCategory);
                   if (nextCategory === 'pan' && !editingProduct) {
-                    setPricingMode('pan');
+                    handlePricingModeChange('pan');
                   }
                 }}
                 disabled={isSaving}
@@ -261,7 +347,7 @@ export function ProductFormModal({
                 className="input"
                 value={pricingMode}
                 onChange={(event) =>
-                  setPricingMode(event.target.value as PricingMode)
+                  handlePricingModeChange(event.target.value as PricingMode)
                 }
                 disabled={isSaving}
               >
@@ -319,6 +405,97 @@ export function ProductFormModal({
                 Opcional (0 si aún no registra costo)
               </span>
             </div>
+          </div>
+
+          <div className="field">
+            <div className="field-label-row">
+              <label htmlFor="product-min-stock" className="field-label">
+                {minStockLabel}
+              </label>
+              {weighted && (
+                <div
+                  className="segmented-control segmented-control--tight"
+                  role="tablist"
+                  aria-label="Unidad de stock mínimo"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={minStockWeightUnit === 'kg'}
+                    className={`segmented-btn ${
+                      minStockWeightUnit === 'kg' ? 'segmented-btn--active' : ''
+                    }`}
+                    onClick={() => {
+                      if (minStockWeightUnit !== 'kg') {
+                        if (parsedMinStock !== null) {
+                          const kg = parsedMinStock / 1000;
+                          setMinStockInput(
+                            Number.isInteger(kg)
+                              ? String(kg)
+                              : String(kg).replace('.', ',')
+                          );
+                        }
+                        setMinStockWeightUnit('kg');
+                      }
+                    }}
+                    disabled={isSaving}
+                  >
+                    kg
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={minStockWeightUnit === 'g'}
+                    className={`segmented-btn ${
+                      minStockWeightUnit === 'g' ? 'segmented-btn--active' : ''
+                    }`}
+                    onClick={() => {
+                      if (minStockWeightUnit !== 'g') {
+                        if (parsedMinStock !== null) {
+                          setMinStockInput(String(parsedMinStock));
+                        }
+                        setMinStockWeightUnit('g');
+                      }
+                    }}
+                    disabled={isSaving}
+                  >
+                    g
+                  </button>
+                </div>
+              )}
+            </div>
+            <input
+              id="product-min-stock"
+              type="text"
+              inputMode={
+                weighted && minStockWeightUnit === 'kg' ? 'decimal' : 'numeric'
+              }
+              className="input input--numeric"
+              value={minStockInput}
+              onChange={(event) => {
+                const raw = event.target.value;
+                setMinStockInput(
+                  weighted && minStockWeightUnit === 'kg'
+                    ? raw.replace(/[^\d.,]/g, '')
+                    : raw.replace(/[^\d]/g, '')
+                );
+              }}
+              placeholder={
+                weighted
+                  ? minStockWeightUnit === 'kg'
+                    ? 'Vacío = 2 kg por defecto'
+                    : 'Vacío = 2000 g por defecto'
+                  : 'Vacío = 5 por defecto'
+              }
+              disabled={isSaving}
+            />
+            <span className="field-hint">
+              {parsedMinStock !== null
+                ? weighted
+                  ? `Avisará "Stock bajo" desde ${formatGrams(parsedMinStock)} (${formatStockAmount(parsedMinStock, pricingMode)}).`
+                  : `Avisará "Stock bajo" desde ${formatStockAmount(parsedMinStock, pricingMode)}.`
+                : `Si se deja vacío, avisará "Stock bajo" desde ${defaultMinStockLabel}.`}
+            </span>
           </div>
 
           <div className="field">

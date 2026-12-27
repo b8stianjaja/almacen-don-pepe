@@ -3,17 +3,20 @@ import type { Operator } from '../types/domain';
 import { AnalyticsPanel } from './AnalyticsPanel';
 import { BackupsPanel } from './BackupsPanel';
 import { CashClosePanel } from './CashClosePanel';
+import { SettingsPanel } from './SettingsPanel';
 
 interface ReportsViewProps {
   activeOperator: Operator | null;
   onRequestOperatorPin: (reason?: string) => void;
+  onOperatorsChanged: () => Promise<void>;
 }
 
-type ReportsSubTab = 'cash_close' | 'analytics' | 'backups';
+type ReportsSubTab = 'cash_close' | 'analytics' | 'backups' | 'settings';
 
 export function ReportsView({
   activeOperator,
   onRequestOperatorPin,
+  onOperatorsChanged,
 }: ReportsViewProps) {
   const [subTab, setSubTab] = useState<ReportsSubTab>('cash_close');
 
@@ -24,8 +27,8 @@ export function ReportsView({
           <div>
             <h2 className="panel-heading">Caja y reportes</h2>
             <p className="panel-subtitle">
-              Arqueo diario de efectivo, analítica del almacén y respaldos
-              locales.
+              Arqueo diario de efectivo, analítica del almacén, respaldos
+              locales y configuración de operadores.
             </p>
           </div>
 
@@ -67,6 +70,17 @@ export function ReportsView({
             >
               Respaldos
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'settings'}
+              className={`subtab-btn ${
+                subTab === 'settings' ? 'subtab-btn--active' : ''
+              }`}
+              onClick={() => setSubTab('settings')}
+            >
+              Configuración
+            </button>
           </div>
         </div>
       </section>
@@ -78,10 +92,16 @@ export function ReportsView({
         />
       ) : subTab === 'analytics' ? (
         <AnalyticsPanel />
-      ) : (
+      ) : subTab === 'backups' ? (
         <BackupsPanel
           activeOperator={activeOperator}
           onRequestOperatorPin={onRequestOperatorPin}
+        />
+      ) : (
+        <SettingsPanel
+          activeOperator={activeOperator}
+          onRequestOperatorPin={onRequestOperatorPin}
+          onOperatorsChanged={onOperatorsChanged}
         />
       )}
     </div>

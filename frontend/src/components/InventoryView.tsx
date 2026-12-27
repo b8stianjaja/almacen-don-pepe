@@ -34,6 +34,7 @@ import {
   formatPriceWithUnit,
   formatSignedClp,
   formatStockAmount,
+  getEffectiveMinStockAmount,
   getStockStatus,
   isWeightedMode,
   MERMA_REASON_LABELS,
@@ -262,7 +263,11 @@ export function InventoryView({
     let lowCount = 0;
 
     for (const product of activeProducts) {
-      const status = getStockStatus(product.stockAmount, product.pricingMode);
+      const status = getStockStatus(
+        product.stockAmount,
+        product.pricingMode,
+        product.minStockAmount
+      );
       if (status === 'negative') {
         negativeCount += 1;
       } else if (status === 'empty') {
@@ -292,7 +297,11 @@ export function InventoryView({
         if (stockCategory !== 'all' && product.category !== stockCategory) {
           return false;
         }
-        const status = getStockStatus(product.stockAmount, product.pricingMode);
+        const status = getStockStatus(
+          product.stockAmount,
+          product.pricingMode,
+          product.minStockAmount
+        );
         if (stockFilter === 'negative' && status !== 'negative') {
           return false;
         }
@@ -311,7 +320,11 @@ export function InventoryView({
       .sort((a, b) => {
         // Negative first, then empty, then low, then alphabetical
         const rank = (p: Product) => {
-          const st = getStockStatus(p.stockAmount, p.pricingMode);
+          const st = getStockStatus(
+            p.stockAmount,
+            p.pricingMode,
+            p.minStockAmount
+          );
           if (st === 'negative') return 0;
           if (st === 'empty') return 1;
           if (st === 'low') return 2;
@@ -1744,7 +1757,12 @@ export function InventoryView({
                     visibleStockProducts.map((product) => {
                       const status = getStockStatus(
                         product.stockAmount,
-                        product.pricingMode
+                        product.pricingMode,
+                        product.minStockAmount
+                      );
+                      const effectiveMinStock = getEffectiveMinStockAmount(
+                        product.pricingMode,
+                        product.minStockAmount
                       );
 
                       return (
@@ -1779,10 +1797,22 @@ export function InventoryView({
                                   : ''
                             }`}
                           >
-                            {formatStockAmount(
-                              product.stockAmount,
-                              product.pricingMode
-                            )}
+                            <div>
+                              {formatStockAmount(
+                                product.stockAmount,
+                                product.pricingMode
+                              )}
+                            </div>
+                            <div className="cell-subtext">
+                              Mín:{' '}
+                              {formatStockAmount(
+                                effectiveMinStock,
+                                product.pricingMode
+                              )}
+                              {product.minStockAmount === null
+                                ? ' (predet.)'
+                                : ''}
+                            </div>
                           </td>
                           <td>
                             {status === 'negative' ? (

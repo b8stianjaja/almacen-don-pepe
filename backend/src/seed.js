@@ -1,15 +1,9 @@
 import { hashPin } from './utils/crypto.js';
 
-const INITIAL_OPERATORS = [
-  {
-    name: 'Don Pepe',
-    pin: '1111',
-  },
-  {
-    name: 'Caja',
-    pin: '2222',
-  },
-];
+const DEFAULT_ADMIN_OPERATOR = Object.freeze({
+  name: 'Admin',
+  pin: '0000',
+});
 
 const INITIAL_PRODUCTS = [
   {
@@ -157,10 +151,11 @@ export function seedInitialProductsIfEmpty(db) {
 }
 
 /**
- * Seeds default operators (Don Pepe and Caja) with hashed PINs only if the operators table is empty.
+ * Seeds a single default Admin operator (PIN 0000) hashed with scrypt
+ * ONLY when the operators table is completely empty, so fresh installations are never locked out.
  * @param {import('node:sqlite').DatabaseSync} db
  */
-export function seedInitialOperatorsIfEmpty(db) {
+export function seedDefaultOperatorIfEmpty(db) {
   db.exec('BEGIN IMMEDIATE;');
   try {
     const countRow = db
@@ -172,21 +167,25 @@ export function seedInitialOperatorsIfEmpty(db) {
     }
 
     const now = new Date().toISOString();
-    const insertStmt = db.prepare(`
+    db.prepare(
+      `
       INSERT INTO operators (
         name,
         pin_hash,
         active,
         created_at
       ) VALUES (?, ?, 1, ?)
-    `);
-
-    for (const operator of INITIAL_OPERATORS) {
-      insertStmt.run(operator.name, hashPin(operator.pin), now);
-    }
+      `
+    ).run(
+      DEFAULT_ADMIN_OPERATOR.name,
+      hashPin(DEFAULT_ADMIN_OPERATOR.pin),
+      now
+    );
 
     db.exec('COMMIT;');
-    console.log(`[db] Seeded ${INITIAL_OPERATORS.length} sample operators.`);
+    console.log(
+      `[db] Seeded default operator "${DEFAULT_ADMIN_OPERATOR.name}" (empty operators table).`
+    );
     return true;
   } catch (error) {
     db.exec('ROLLBACK;');

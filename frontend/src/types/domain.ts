@@ -22,6 +22,23 @@ export interface Operator {
   createdAt: string;
 }
 
+export interface CreateOperatorPayload {
+  operatorId: number;
+  name: string;
+  pin: string;
+}
+
+export interface UpdateOperatorPayload {
+  operatorId: number;
+  name?: string;
+  pin?: string;
+}
+
+export interface UpdateOperatorStatusPayload {
+  operatorId: number;
+  active: boolean;
+}
+
 export interface Product {
   id: number;
   name: string;
@@ -31,6 +48,7 @@ export interface Product {
   salePriceClp: number;
   costClp: number;
   stockAmount: number;
+  minStockAmount: number | null;
   quickAccess: boolean;
   active: boolean;
   updatedByOperatorId: number | null;
@@ -45,6 +63,7 @@ export interface ProductPayload {
   pricingMode: PricingMode;
   salePriceClp: number;
   costClp: number;
+  minStockAmount?: number | null;
   quickAccess: boolean;
   active: boolean;
   operatorId?: number | null;

@@ -1,4 +1,7 @@
+import { existsSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { extname, join, resolve, sep } from 'node:path';
 import { config } from './config.js';
 import {
   checkDatabaseHealth,
@@ -27,7 +30,10 @@ import {
   updateFiadoCustomerStatus,
 } from './repositories/fiado.js';
 import {
-  listActiveOperators,
+  createOperator,
+  listOperators,
+  updateOperator,
+  updateOperatorStatus,
   verifyOperatorPin,
 } from './repositories/operators.js';
 import {
@@ -62,19 +68,48 @@ import {
   validateAnalyticsDays,
   validateBackupPayload,
   validateCashClosePayload,
+  validateCreateOperatorPayload,
   validateFiadoCustomerPayload,
   validateFiadoEntryPayload,
   validateMermaPayload,
+  validateOperatorStatusPatchPayload,
   validatePricePatchPayload,
   validateProductPayload,
   validatePurchasePayload,
   validateSalePayload,
   validateStatusPatchPayload,
   validateStockAdjustmentPayload,
+  validateUpdateOperatorPayload,
   validateVerifyPinPayload,
 } from './utils/validation.js';
 
 const EXPECTED_JOURNAL_MODE = 'wal';
+
+const STATIC_MIME_TYPES = Object.freeze({
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+});
+
+const RESOLVED_FRONTEND_DIST_DIR = resolve(config.frontendDistDir);
+const FRONTEND_DIST_PREFIX = RESOLVED_FRONTEND_DIST_DIR.endsWith(sep)
+  ? RESOLVED_FRONTEND_DIST_DIR
+  : `${RESOLVED_FRONTEND_DIST_DIR}${sep}`;
+const FRONTEND_INDEX_PATH = join(RESOLVED_FRONTEND_DIST_DIR, 'index.html');
 
 function sendMethodNotAllowed(res, allowedMethods) {
   sendJson(
@@ -306,17 +341,29 @@ async function handleOperatorsRoutes(req, res, parsedUrl) {
   const db = getDatabase();
   const pathname = parsedUrl.pathname;
 
+  // /api/operators
   if (pathname === '/api/operators') {
-    if (req.method !== 'GET') {
-      sendMethodNotAllowed(res, ['GET']);
+    if (req.method === 'GET') {
+      const includeInactive =
+        parsedUrl.searchParams.get('includeInactive') === 'true';
+      const operators = listOperators(db, { includeInactive });
+      sendJson(res, 200, { operators });
       return;
     }
 
-    const operators = listActiveOperators(db);
-    sendJson(res, 200, { operators });
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const input = validateCreateOperatorPayload(body);
+      const operator = createOperator(db, input);
+      sendJson(res, 201, { operator });
+      return;
+    }
+
+    sendMethodNotAllowed(res, ['GET', 'POST']);
     return;
   }
 
+  // /api/operators/verify-pin
   if (pathname === '/api/operators/verify-pin') {
     if (req.method !== 'POST') {
       sendMethodNotAllowed(res, ['POST']);
@@ -326,6 +373,44 @@ async function handleOperatorsRoutes(req, res, parsedUrl) {
     const body = await readJsonBody(req);
     const input = validateVerifyPinPayload(body);
     const operator = verifyOperatorPin(db, input);
+    sendJson(res, 200, { operator });
+    return;
+  }
+
+  // /api/operators/:id/status
+  const statusMatch = pathname.match(/^\/api\/operators\/([^/]+)\/status$/);
+  if (statusMatch) {
+    if (req.method !== 'PATCH') {
+      sendMethodNotAllowed(res, ['PATCH']);
+      return;
+    }
+
+    const targetId = parsePositiveIntParam(
+      statusMatch[1],
+      'identificador de operador'
+    );
+    const body = await readJsonBody(req);
+    const input = validateOperatorStatusPatchPayload(body);
+    const operator = updateOperatorStatus(db, targetId, input);
+    sendJson(res, 200, { operator });
+    return;
+  }
+
+  // /api/operators/:id
+  const idMatch = pathname.match(/^\/api\/operators\/([^/]+)$/);
+  if (idMatch) {
+    if (req.method !== 'PATCH') {
+      sendMethodNotAllowed(res, ['PATCH']);
+      return;
+    }
+
+    const targetId = parsePositiveIntParam(
+      idMatch[1],
+      'identificador de operador'
+    );
+    const body = await readJsonBody(req);
+    const input = validateUpdateOperatorPayload(body);
+    const operator = updateOperator(db, targetId, input);
     sendJson(res, 200, { operator });
     return;
   }
@@ -649,6 +734,94 @@ async function handleBackupsRoutes(req, res, parsedUrl) {
   throw new HttpError(404, 'Ruta no encontrada.');
 }
 
+async function sendStaticFile(req, res, filePath, cacheControl) {
+  const ext = extname(filePath).toLowerCase();
+  const contentType = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
+  const body = await readFile(filePath);
+
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Content-Length': body.byteLength,
+    'Cache-Control': cacheControl,
+    'X-Content-Type-Options': 'nosniff',
+  });
+
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  res.end(body);
+}
+
+async function handleStaticFrontendRequest(req, res, pathname) {
+  if (!existsSync(FRONTEND_INDEX_PATH)) {
+    throw new HttpError(
+      404,
+      'Interfaz web no compilada. Ejecute "npm run build" en frontend/ o use el servidor de desarrollo.'
+    );
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    sendMethodNotAllowed(res, ['GET', 'HEAD']);
+    return;
+  }
+
+  let decodedPathname;
+  try {
+    decodedPathname = decodeURIComponent(pathname);
+  } catch {
+    throw new HttpError(400, 'La ruta solicitada contiene caracteres inválidos.');
+  }
+
+  if (decodedPathname.includes('\0')) {
+    throw new HttpError(400, 'La ruta solicitada no es válida.');
+  }
+
+  const relativePath = decodedPathname.replace(/^\/+/, '');
+  const candidatePath = resolve(RESOLVED_FRONTEND_DIST_DIR, relativePath);
+
+  if (
+    candidatePath !== RESOLVED_FRONTEND_DIST_DIR &&
+    !candidatePath.startsWith(FRONTEND_DIST_PREFIX)
+  ) {
+    throw new HttpError(403, 'Acceso denegado a la ruta solicitada.');
+  }
+
+  if (relativePath !== '') {
+    try {
+      const fileStats = await stat(candidatePath);
+      if (fileStats.isFile()) {
+        const isHashedAsset = decodedPathname.startsWith('/assets/');
+        const cacheControl = isHashedAsset
+          ? 'public, max-age=31536000, immutable'
+          : 'no-cache';
+        await sendStaticFile(req, res, candidatePath, cacheControl);
+        return;
+      }
+    } catch (error) {
+      if (
+        !(
+          error &&
+          typeof error === 'object' &&
+          'code' in error &&
+          (error.code === 'ENOENT' || error.code === 'ENOTDIR')
+        )
+      ) {
+        throw error;
+      }
+    }
+
+    const looksLikeAsset =
+      decodedPathname.startsWith('/assets/') ||
+      (extname(decodedPathname) !== '' && decodedPathname !== '/index.html');
+    if (looksLikeAsset) {
+      throw new HttpError(404, 'Archivo estático no encontrado.');
+    }
+  }
+
+  await sendStaticFile(req, res, FRONTEND_INDEX_PATH, 'no-cache');
+}
+
 async function routeRequest(req, res) {
   let parsedUrl;
   try {
@@ -718,7 +891,11 @@ async function routeRequest(req, res) {
     return;
   }
 
-  throw new HttpError(404, 'Ruta no encontrada.');
+  if (pathname === '/api' || pathname.startsWith('/api/')) {
+    throw new HttpError(404, 'Ruta de API no encontrada.');
+  }
+
+  await handleStaticFrontendRequest(req, res, pathname);
 }
 
 function handleRequest(req, res) {
@@ -745,7 +922,9 @@ function handleRequest(req, res) {
   });
 }
 
-initializeDatabase(config.dbPath, config.sqliteBusyTimeoutMs);
+initializeDatabase(config.dbPath, config.sqliteBusyTimeoutMs, {
+  seedSampleData: config.seedSampleData,
+});
 
 const server = createServer(handleRequest);
 server.headersTimeout = config.httpHeadersTimeoutMs;
@@ -842,7 +1021,8 @@ process.on('unhandledRejection', (reason) => {
 
 server.listen(config.port, config.host, () => {
   const initialHealth = checkDatabaseHealth();
+  const hasFrontendDist = existsSync(FRONTEND_INDEX_PATH);
   console.log(
-    `[server] Listening on http://${config.host}:${config.port} (SQLite connected=${initialHealth.connected}, journal_mode=${initialHealth.journalMode ?? 'unknown'})`
+    `[server] Listening on http://${config.host}:${config.port} (SQLite connected=${initialHealth.connected}, journal_mode=${initialHealth.journalMode ?? 'unknown'}, frontend=${hasFrontendDist ? 'dist' : 'disabled'})`
   );
 });

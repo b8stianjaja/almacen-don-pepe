@@ -171,6 +171,19 @@ export function App() {
     setFiadoCustomers(loadedCustomers);
   }, []);
 
+  const refreshOperators = useCallback(async () => {
+    const loadedOperators = await fetchOperators();
+    setOperators(loadedOperators);
+    setActiveOperator((prev) => {
+      if (!prev) {
+        return null;
+      }
+      const matched = loadedOperators.find((op) => op.id === prev.id) ?? null;
+      writeStoredOperatorId(matched ? matched.id : null);
+      return matched;
+    });
+  }, []);
+
   const handleRequestOperatorPin = useCallback((reason?: string) => {
     setPinModalReason(reason ?? null);
     setPinModalOpen(true);
@@ -384,6 +397,7 @@ export function App() {
           <ReportsView
             activeOperator={activeOperator}
             onRequestOperatorPin={handleRequestOperatorPin}
+            onOperatorsChanged={refreshOperators}
           />
         )}
       </main>

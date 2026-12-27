@@ -41,6 +41,7 @@ export const STORE_TIME_ZONE = 'America/Santiago';
 export const ANALYTICS_ALLOWED_DAYS = Object.freeze([7, 30]);
 
 const MAX_PRODUCT_NAME_LENGTH = 120;
+const MAX_OPERATOR_NAME_LENGTH = 60;
 const MAX_CUSTOMER_NAME_LENGTH = 120;
 const MAX_CUSTOMER_NOTE_LENGTH = 200;
 const MAX_CUSTOMER_PHONE_LENGTH = 40;
@@ -307,6 +308,20 @@ export function validateProductPayload(body) {
     max: MAX_CLP_AMOUNT,
   });
 
+  let minStockAmount = null;
+  if (body.minStockAmount !== undefined && body.minStockAmount !== null) {
+    const maxMinStock = isWeightedPricingMode(body.pricingMode)
+      ? MAX_BULK_GRAMS
+      : MAX_BULK_QUANTITY;
+    minStockAmount = parseStrictInteger(
+      body.minStockAmount,
+      isWeightedPricingMode(body.pricingMode)
+        ? 'El stock mínimo (gramos)'
+        : 'El stock mínimo',
+      { min: 1, max: maxMinStock }
+    );
+  }
+
   const quickAccess =
     body.quickAccess === undefined ? false : Boolean(body.quickAccess);
   const active = body.active === undefined ? true : Boolean(body.active);
@@ -326,6 +341,7 @@ export function validateProductPayload(body) {
     pricingMode: body.pricingMode,
     salePriceClp,
     costClp,
+    minStockAmount,
     quickAccess: quickAccess ? 1 : 0,
     active: active ? 1 : 0,
     operatorId,
@@ -375,6 +391,90 @@ export function validateVerifyPinPayload(body) {
   return {
     operatorId,
     pin: body.pin.trim(),
+  };
+}
+
+function validateOperatorName(rawName) {
+  if (typeof rawName !== 'string') {
+    throw new HttpError(400, 'El nombre del operador es obligatorio.');
+  }
+  const trimmed = rawName.trim();
+  if (trimmed.length === 0) {
+    throw new HttpError(400, 'El nombre del operador no puede estar vacío.');
+  }
+  if (trimmed.length > MAX_OPERATOR_NAME_LENGTH) {
+    throw new HttpError(
+      400,
+      `El nombre del operador no puede superar los ${MAX_OPERATOR_NAME_LENGTH} caracteres.`
+    );
+  }
+  return trimmed;
+}
+
+function validateOperatorPinString(rawPin) {
+  if (typeof rawPin !== 'string' || !PIN_PATTERN.test(rawPin.trim())) {
+    throw new HttpError(
+      400,
+      'El PIN debe tener exactamente 4 dígitos numéricos.'
+    );
+  }
+  return rawPin.trim();
+}
+
+export function validateCreateOperatorPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador activo', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+  const name = validateOperatorName(body.name);
+  const pin = validateOperatorPinString(body.pin);
+
+  return {
+    operatorId,
+    name,
+    pin,
+  };
+}
+
+export function validateUpdateOperatorPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador activo', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  const hasName = body.name !== undefined;
+  const hasPin = body.pin !== undefined;
+
+  if (!hasName && !hasPin) {
+    throw new HttpError(
+      400,
+      'Debe indicar un nuevo nombre o un nuevo PIN de 4 dígitos para actualizar el operador.'
+    );
+  }
+
+  const name = hasName ? validateOperatorName(body.name) : undefined;
+  const pin = hasPin ? validateOperatorPinString(body.pin) : undefined;
+
+  return {
+    operatorId,
+    name,
+    pin,
+  };
+}
+
+export function validateOperatorStatusPatchPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador activo', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  if (typeof body.active !== 'boolean') {
+    throw new HttpError(400, 'El campo "active" debe ser verdadero o falso.');
+  }
+
+  return {
+    operatorId,
+    active: body.active ? 1 : 0,
   };
 }
 
