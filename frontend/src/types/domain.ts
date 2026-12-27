@@ -254,3 +254,164 @@ export interface CreateStockAdjustmentResponse {
   adjustment: StockAdjustmentRecord;
   product: Product;
 }
+
+export interface CashCloseRecord {
+  id: number;
+  businessDate: string;
+  openingCashClp: number;
+  cashSalesClp: number;
+  fiadoPaymentsClp: number;
+  expectedCashClp: number;
+  countedCashClp: number;
+  differenceClp: number;
+  fiadoChargesClp: number;
+  mermaLossClp: number;
+  note: string | null;
+  operatorId: number;
+  operatorName: string;
+  closedAt: string;
+}
+
+export interface CashClosePreviewResponse {
+  businessDate: string;
+  timeZone: string;
+  cashSalesClp: number;
+  cashSalesCount: number;
+  fiadoPaymentsClp: number;
+  fiadoPaymentsCount: number;
+  fiadoChargesClp: number;
+  fiadoChargesCount: number;
+  mermaLossClp: number;
+  mermaCount: number;
+  alreadyClosedToday: boolean;
+  existingClose: CashCloseRecord | null;
+}
+
+export interface CreateCashClosePayload {
+  operatorId: number;
+  openingCashClp: number;
+  countedCashClp: number;
+  note: string | null;
+}
+
+export interface CreateCashCloseResponse {
+  cashClose: CashCloseRecord;
+}
+
+export type AnalyticsDays = 7 | 30;
+
+export interface CategoryMarginEntry {
+  category: ProductCategory;
+  isProduce: boolean;
+  salesCount: number;
+  mermaCount: number;
+  revenueClp: number;
+  costOfGoodsClp: number;
+  mermaLossClp: number;
+  grossMarginClp: number;
+  trueMarginClp: number;
+  trueMarginPct: number | null;
+}
+
+export interface MarginTotals {
+  salesCount: number;
+  mermaCount: number;
+  revenueClp: number;
+  costOfGoodsClp: number;
+  mermaLossClp: number;
+  grossMarginClp: number;
+  trueMarginClp: number;
+  trueMarginPct: number | null;
+}
+
+export interface TopSellerEntry {
+  productId: number;
+  productName: string;
+  category: ProductCategory;
+  pricingMode: PricingMode;
+  salesCount: number;
+  totalRevenueClp: number;
+  totalQuantity: number;
+  totalGrams: number;
+}
+
+export interface PeakHourBucket {
+  hour: number;
+  label: string;
+  salesCount: number;
+  totalClp: number;
+}
+
+export interface PriceCreepEntry {
+  productId: number;
+  productName: string;
+  category: ProductCategory;
+  pricingMode: PricingMode;
+  purchaseCount: number;
+  earliestUnitCostClp: number;
+  earliestPurchasedAt: string;
+  earliestSourceType: PurchaseSourceType;
+  earliestSupplierName: string | null;
+  latestUnitCostClp: number;
+  latestPurchasedAt: string;
+  latestSourceType: PurchaseSourceType;
+  latestSupplierName: string | null;
+  changeClp: number;
+  changePct: number | null;
+}
+
+export interface FiadoHealthOverLimitEntry {
+  id: number;
+  name: string;
+  currentBalanceClp: number;
+  creditLimitClp: number | null;
+  daysUnpaid: number;
+  active: boolean;
+}
+
+export interface FiadoHealthOldestNeighbor {
+  id: number;
+  name: string;
+  currentBalanceClp: number;
+  daysUnpaid: number;
+  active: boolean;
+}
+
+export interface FiadoHealthSummary {
+  totalReceivableClp: number;
+  neighborsWithDebtCount: number;
+  neighborsOverLimitCount: number;
+  neighborsOverLimit: FiadoHealthOverLimitEntry[];
+  oldestUnpaidDebtDays: number;
+  oldestUnpaidNeighbor: FiadoHealthOldestNeighbor | null;
+}
+
+export interface StoreAnalyticsResponse {
+  days: AnalyticsDays;
+  timeZone: string;
+  startDate: string;
+  endDate: string;
+  marginByCategory: CategoryMarginEntry[];
+  marginTotals: MarginTotals;
+  topSellers: {
+    byRevenue: TopSellerEntry[];
+    byUnits: TopSellerEntry[];
+    byWeight: TopSellerEntry[];
+  };
+  peakHours: PeakHourBucket[];
+  busiestHour: PeakHourBucket | null;
+  priceCreep: PriceCreepEntry[];
+  fiadoHealth: FiadoHealthSummary;
+}
+
+export interface BackupFileInfo {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface CreateBackupResponse {
+  backup: BackupFileInfo;
+  operatorId: number;
+  operatorName: string;
+}

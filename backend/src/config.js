@@ -1,3 +1,4 @@
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -20,12 +21,15 @@ function parsePort(rawValue) {
   return parsed;
 }
 
+const resolvedDbPath =
+  process.env.DB_PATH?.trim() ||
+  fileURLToPath(new URL('../../data/store.db', import.meta.url));
+
 export const config = Object.freeze({
   host: process.env.HOST?.trim() || DEFAULT_HOST,
   port: parsePort(process.env.PORT),
-  dbPath:
-    process.env.DB_PATH?.trim() ||
-    fileURLToPath(new URL('../../data/store.db', import.meta.url)),
+  dbPath: resolvedDbPath,
+  backupsDir: resolve(dirname(resolvedDbPath), 'backups'),
   sqliteBusyTimeoutMs: 5000,
   shutdownTimeoutMs: 5000,
   httpHeadersTimeoutMs: 10000,

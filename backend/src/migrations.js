@@ -219,6 +219,39 @@ const MIGRATIONS = [
         ON stock_adjustments (operator_id);
     `,
   },
+  {
+    version: 4,
+    name: '004_cash_closes',
+    sql: `
+      CREATE TABLE IF NOT EXISTS cash_closes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        business_date TEXT NOT NULL UNIQUE
+          CHECK (business_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+        opening_cash_clp INTEGER NOT NULL CHECK (opening_cash_clp >= 0),
+        cash_sales_clp INTEGER NOT NULL CHECK (cash_sales_clp >= 0),
+        fiado_payments_clp INTEGER NOT NULL CHECK (fiado_payments_clp >= 0),
+        expected_cash_clp INTEGER NOT NULL
+          CHECK (expected_cash_clp = opening_cash_clp + cash_sales_clp + fiado_payments_clp),
+        counted_cash_clp INTEGER NOT NULL CHECK (counted_cash_clp >= 0),
+        difference_clp INTEGER NOT NULL
+          CHECK (difference_clp = counted_cash_clp - expected_cash_clp),
+        fiado_charges_clp INTEGER NOT NULL CHECK (fiado_charges_clp >= 0),
+        merma_loss_clp INTEGER NOT NULL CHECK (merma_loss_clp >= 0),
+        note TEXT,
+        operator_id INTEGER NOT NULL REFERENCES operators(id) ON DELETE RESTRICT,
+        closed_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_cash_closes_business_date
+        ON cash_closes (business_date DESC, id DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_cash_closes_operator_id
+        ON cash_closes (operator_id);
+
+      CREATE INDEX IF NOT EXISTS idx_fiado_ledger_created_at
+        ON fiado_ledger (created_at, entry_type);
+    `,
+  },
 ];
 
 /**

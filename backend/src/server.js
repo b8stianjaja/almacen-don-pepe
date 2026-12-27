@@ -6,6 +6,16 @@ import {
   getDatabase,
   initializeDatabase,
 } from './db.js';
+import { getStoreAnalytics } from './repositories/analytics.js';
+import {
+  createDatabaseBackup,
+  listDatabaseBackups,
+} from './repositories/backups.js';
+import {
+  getCashClosePreview,
+  listCashCloseHistory,
+  recordCashClose,
+} from './repositories/cashClose.js';
 import {
   createFiadoCustomer,
   createFiadoEntry,
@@ -49,6 +59,9 @@ import {
 } from './utils/http.js';
 import {
   normalizeBarcode,
+  validateAnalyticsDays,
+  validateBackupPayload,
+  validateCashClosePayload,
   validateFiadoCustomerPayload,
   validateFiadoEntryPayload,
   validateMermaPayload,
@@ -540,6 +553,102 @@ async function handleInventoryRoutes(req, res, parsedUrl) {
   throw new HttpError(404, 'Ruta no encontrada.');
 }
 
+async function handleCashCloseRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/cash-close/preview') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+
+    const preview = getCashClosePreview(db);
+    sendJson(res, 200, preview);
+    return;
+  }
+
+  if (pathname === '/api/cash-close/history') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+
+    const rawLimit = parsedUrl.searchParams.get('limit');
+    let limit = undefined;
+    if (rawLimit !== null && rawLimit.trim() !== '') {
+      limit = parsePositiveIntParam(rawLimit.trim(), 'límite de cierres');
+    }
+
+    const closes = listCashCloseHistory(db, { limit });
+    sendJson(res, 200, { closes });
+    return;
+  }
+
+  if (pathname === '/api/cash-close') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const input = validateCashClosePayload(body);
+    const result = recordCashClose(db, input);
+    sendJson(res, 201, result);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleAnalyticsRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/analytics') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+
+    const days = validateAnalyticsDays(parsedUrl.searchParams.get('days'));
+    const analytics = getStoreAnalytics(db, { days });
+    sendJson(res, 200, analytics);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleBackupsRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/backups') {
+    if (req.method === 'GET') {
+      const backups = listDatabaseBackups(config.backupsDir);
+      sendJson(res, 200, { backups });
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const input = validateBackupPayload(body);
+      const result = createDatabaseBackup(db, {
+        operatorId: input.operatorId,
+        backupsDir: config.backupsDir,
+      });
+      sendJson(res, 201, result);
+      return;
+    }
+
+    sendMethodNotAllowed(res, ['GET', 'POST']);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
 async function routeRequest(req, res) {
   let parsedUrl;
   try {
@@ -588,6 +697,24 @@ async function routeRequest(req, res) {
 
   if (pathname === '/api/inventory' || pathname.startsWith('/api/inventory/')) {
     await handleInventoryRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (
+    pathname === '/api/cash-close' ||
+    pathname.startsWith('/api/cash-close/')
+  ) {
+    await handleCashCloseRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (pathname === '/api/analytics' || pathname.startsWith('/api/analytics/')) {
+    await handleAnalyticsRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (pathname === '/api/backups' || pathname.startsWith('/api/backups/')) {
+    await handleBackupsRoutes(req, res, parsedUrl);
     return;
   }
 

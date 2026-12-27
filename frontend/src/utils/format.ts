@@ -22,6 +22,11 @@ const kgFormatter = new Intl.NumberFormat('es-CL', {
   maximumFractionDigits: 3,
 });
 
+const decimalOneFormatter = new Intl.NumberFormat('es-CL', {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 1,
+});
+
 const chileanTimeFormatter = new Intl.DateTimeFormat('es-CL', {
   timeZone: 'America/Santiago',
   hour: '2-digit',
@@ -373,4 +378,44 @@ export function parseDigitsToInt(raw: string): number | null {
   }
   const parsed = Number.parseInt(cleaned, 10);
   return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
+export function formatBusinessDate(yyyyMmDd: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(yyyyMmDd);
+  if (!match) {
+    return yyyyMmDd;
+  }
+  return `${match[3]}-${match[2]}-${match[1]}`;
+}
+
+export function formatPercent(pct: number | null): string {
+  if (pct === null || !Number.isFinite(pct)) {
+    return '—';
+  }
+  return `${decimalOneFormatter.format(pct)}%`;
+}
+
+export function formatSignedPercent(pct: number | null): string {
+  if (pct === null || !Number.isFinite(pct)) {
+    return '—';
+  }
+  if (pct > 0) {
+    return `+${decimalOneFormatter.format(pct)}%`;
+  }
+  return `${decimalOneFormatter.format(pct)}%`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    return '0 B';
+  }
+  const KB = 1024;
+  const MB = KB * 1024;
+  if (bytes >= MB) {
+    return `${decimalOneFormatter.format(bytes / MB)} MB`;
+  }
+  if (bytes >= KB) {
+    return `${decimalOneFormatter.format(bytes / KB)} KB`;
+  }
+  return `${integerFormatter.format(bytes)} B`;
 }

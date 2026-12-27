@@ -1894,6 +1894,221 @@ body {
   margin-bottom: 1rem;
 }
 
+/* Phase 5: Cash Close, Analytics & Backups */
+.reports-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.reports-section-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem;
+  margin-bottom: 1rem;
+}
+
+.reports-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.reports-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin-bottom: 1.15rem;
+}
+
+.reports-kpi-grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.reports-kpi-meta {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+
+.reports-closed-banner {
+  margin-top: 0.5rem;
+}
+
+.reports-closed-detail {
+  margin: 0.4rem 0 0;
+}
+
+.reports-close-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.cash-preview-box {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  padding: 1rem 1.2rem;
+  border-radius: 12px;
+  border: 2px solid var(--border-strong);
+  background-color: var(--bg-subtle);
+}
+
+.cash-preview-box--ok {
+  border-color: var(--success-border);
+  background-color: var(--success-soft);
+  color: var(--success-text);
+}
+
+.cash-preview-box--warning {
+  border-color: var(--warning-border);
+  background-color: var(--warning-soft);
+  color: var(--warning-text);
+}
+
+.cash-preview-box--danger {
+  border-color: var(--danger-border);
+  background-color: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.cash-preview-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.cash-preview-label {
+  font-size: 0.85rem;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.cash-preview-value {
+  font-size: 1.4rem;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+
+.cash-preview-sub {
+  font-size: 0.88rem;
+  opacity: 0.9;
+}
+
+.table-subtext {
+  font-size: 0.83rem;
+  color: var(--text-secondary);
+  margin-top: 0.15rem;
+}
+
+.produce-highlight-row {
+  background-color: #fffbeb;
+}
+
+.table-totals-row td {
+  border-top: 2px solid var(--border-strong);
+  background-color: var(--bg-subtle);
+}
+
+.text-danger-strong {
+  color: var(--danger-text);
+  font-weight: 700;
+}
+
+.top-sellers-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.subpanel {
+  padding: 0.95rem 1rem;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  background-color: var(--bg-subtle);
+}
+
+.subpanel-title {
+  margin: 0 0 0.75rem;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
+.ranked-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.ranked-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding-bottom: 0.45rem;
+  border-bottom: 1px solid var(--border-default);
+}
+
+.ranked-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.peak-hours-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.peak-hour-row {
+  display: grid;
+  grid-template-columns: 64px 1fr 220px;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.35rem 0.5rem;
+  border-radius: 8px;
+}
+
+.peak-hour-row--peak {
+  background-color: var(--accent-blue-soft);
+}
+
+.peak-hour-label {
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.peak-hour-bar-track {
+  height: 18px;
+  border-radius: 999px;
+  background-color: #e2e8f0;
+  overflow: hidden;
+}
+
+.peak-hour-bar-fill {
+  height: 100%;
+  min-width: 0;
+  border-radius: 999px;
+  background-color: var(--accent-blue);
+}
+
+.peak-hour-stats {
+  text-align: right;
+  font-size: 0.92rem;
+  white-space: nowrap;
+}
+
+.reports-overlimit-table {
+  margin-top: 1rem;
+}
+
 /* Responsive */
 @media (max-width: 980px) {
   .counter-layout,
@@ -1901,8 +2116,21 @@ body {
     grid-template-columns: 1fr;
   }
 
-  .cost-preview-grid {
+  .cost-preview-grid,
+  .reports-kpi-grid,
+  .reports-kpi-grid--3,
+  .top-sellers-grid,
+  .cash-preview-box {
     grid-template-columns: 1fr;
+  }
+
+  .peak-hour-row {
+    grid-template-columns: 58px 1fr;
+  }
+
+  .peak-hour-stats {
+    grid-column: 1 / -1;
+    text-align: left;
   }
 }
 

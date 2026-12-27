@@ -38,6 +38,8 @@ export const MERMA_REASONS = Object.freeze([
 
 export const STORE_TIME_ZONE = 'America/Santiago';
 
+export const ANALYTICS_ALLOWED_DAYS = Object.freeze([7, 30]);
+
 const MAX_PRODUCT_NAME_LENGTH = 120;
 const MAX_CUSTOMER_NAME_LENGTH = 120;
 const MAX_CUSTOMER_NOTE_LENGTH = 200;
@@ -46,6 +48,7 @@ const MAX_LEDGER_NOTE_LENGTH = 240;
 const MAX_SUPPLIER_NAME_LENGTH = 120;
 const MAX_INVENTORY_NOTE_LENGTH = 240;
 const MAX_ADJUSTMENT_REASON_LENGTH = 200;
+const MAX_CASH_CLOSE_NOTE_LENGTH = 240;
 const MAX_BARCODE_LENGTH = 64;
 const MAX_CLP_AMOUNT = 100_000_000;
 const MAX_GRAMS = 500_000;
@@ -792,6 +795,70 @@ export function validateStockAdjustmentPayload(body) {
   };
 }
 
+export function validateCashClosePayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  const openingCashClp = parseStrictInteger(
+    body.openingCashClp,
+    'La caja inicial (CLP)',
+    { min: 0, max: MAX_CLP_AMOUNT }
+  );
+
+  const countedCashClp = parseStrictInteger(
+    body.countedCashClp,
+    'El efectivo contado (CLP)',
+    { min: 0, max: MAX_CLP_AMOUNT }
+  );
+
+  const note = normalizeOptionalText(
+    body.note,
+    'La nota del arqueo',
+    MAX_CASH_CLOSE_NOTE_LENGTH
+  );
+
+  return {
+    operatorId,
+    openingCashClp,
+    countedCashClp,
+    note,
+  };
+}
+
+export function validateAnalyticsDays(rawDays) {
+  if (rawDays === null || rawDays === undefined || rawDays.trim() === '') {
+    return 7;
+  }
+
+  if (!/^\d+$/.test(rawDays.trim())) {
+    throw new HttpError(
+      400,
+      'El parámetro "days" debe ser 7 o 30.'
+    );
+  }
+
+  const parsed = Number(rawDays.trim());
+  if (!ANALYTICS_ALLOWED_DAYS.includes(parsed)) {
+    throw new HttpError(
+      400,
+      'El período de analítica solo acepta 7 o 30 días.'
+    );
+  }
+
+  return parsed;
+}
+
+export function validateBackupPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  return { operatorId };
+}
+
 function getZonedDateParts(date, timeZone) {
   const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone,
@@ -912,4 +979,78 @@ export function computeStoreCalendarDaysBetween(
   const refDayUtc = Date.UTC(refParts.year, refParts.month - 1, refParts.day);
 
   return Math.max(0, Math.round((refDayUtc - fromDayUtc) / MS_PER_DAY));
+}
+
+/**
+ * Computes UTC ISO-8601 bounds [startUtcIso, endUtcIso) covering the last `days` calendar days
+ * in store local time (inclusive of today).
+ * @param {number} days
+ * @param {Date} [referenceDate]
+ * @param {string} [timeZone]
+ */
+export function getStoreRangeUtcBounds(
+  days,
+  referenceDate = new Date(),
+  timeZone = STORE_TIME_ZONE
+) {
+  const localNow = getZonedDateParts(referenceDate, timeZone);
+
+  const startCal = new Date(
+    Date.UTC(localNow.year, localNow.month - 1, localNow.day - (days - 1))
+  );
+  const startYear = startCal.getUTCFullYear();
+  const startMonth = startCal.getUTCMonth() + 1;
+  const startDay = startCal.getUTCDate();
+
+  const nextCal = new Date(
+    Date.UTC(localNow.year, localNow.month - 1, localNow.day + 1)
+  );
+  const endUtc = zonedMidnightToUtcDate(
+    nextCal.getUTCFullYear(),
+    nextCal.getUTCMonth() + 1,
+    nextCal.getUTCDate(),
+    timeZone
+  );
+  const startUtc = zonedMidnightToUtcDate(
+    startYear,
+    startMonth,
+    startDay,
+    timeZone
+  );
+
+  const startDate = `${String(startYear).padStart(4, '0')}-${String(
+    startMonth
+  ).padStart(2, '0')}-${String(startDay).padStart(2, '0')}`;
+  const endDate = `${String(localNow.year).padStart(4, '0')}-${String(
+    localNow.month
+  ).padStart(2, '0')}-${String(localNow.day).padStart(2, '0')}`;
+
+  return {
+    days,
+    timeZone,
+    startDate,
+    endDate,
+    startUtcIso: startUtc.toISOString(),
+    endUtcIso: endUtc.toISOString(),
+  };
+}
+
+/**
+ * Formats a safe local timestamp (YYYYMMDD-HHMMSS) in store timezone for backup filenames.
+ * @param {Date} [referenceDate]
+ * @param {string} [timeZone]
+ * @returns {string}
+ */
+export function formatStoreBackupTimestamp(
+  referenceDate = new Date(),
+  timeZone = STORE_TIME_ZONE
+) {
+  const parts = getZonedDateParts(referenceDate, timeZone);
+  const datePart = `${String(parts.year).padStart(4, '0')}${String(
+    parts.month
+  ).padStart(2, '0')}${String(parts.day).padStart(2, '0')}`;
+  const timePart = `${String(parts.hour).padStart(2, '0')}${String(
+    parts.minute
+  ).padStart(2, '0')}${String(parts.second).padStart(2, '0')}`;
+  return `${datePart}-${timePart}`;
 }

@@ -9,6 +9,7 @@ import { CounterView } from './components/CounterView';
 import { FiadoView } from './components/FiadoView';
 import { InventoryView } from './components/InventoryView';
 import { OperatorPinModal } from './components/OperatorPinModal';
+import { ReportsView } from './components/ReportsView';
 import type {
   FiadoCustomer,
   Operator,
@@ -16,7 +17,7 @@ import type {
   RecentSalesResponse,
 } from './types/domain';
 
-type ActiveTab = 'counter' | 'inventory' | 'fiado' | 'catalog';
+type ActiveTab = 'counter' | 'inventory' | 'fiado' | 'catalog' | 'reports';
 
 type ConnectionState =
   | { status: 'loading' }
@@ -241,6 +242,15 @@ export function App() {
             >
               Catálogo y precios
             </button>
+            <button
+              type="button"
+              className={`nav-tab ${
+                activeTab === 'reports' ? 'nav-tab--active' : ''
+              }`}
+              onClick={() => setActiveTab('reports')}
+            >
+              Caja y reportes
+            </button>
           </nav>
 
           <div className="topbar-right">
@@ -354,13 +364,18 @@ export function App() {
             onRequestOperatorPin={handleRequestOperatorPin}
             onCustomersChanged={refreshFiadoCustomers}
           />
-        ) : (
+        ) : activeTab === 'catalog' ? (
           <CatalogView
             products={products}
             isLoading={isLoadingData}
             activeOperator={activeOperator}
             onRequestOperatorPin={handleRequestOperatorPin}
             onProductsChanged={refreshProducts}
+          />
+        ) : (
+          <ReportsView
+            activeOperator={activeOperator}
+            onRequestOperatorPin={handleRequestOperatorPin}
           />
         )}
       </main>

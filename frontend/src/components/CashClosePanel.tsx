@@ -1,0 +1,618 @@
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  createCashClose,
+  fetchCashCloseHistory,
+  fetchCashClosePreview,
+} from '../api/reports';
+import type {
+  CashClosePreviewResponse,
+  CashCloseRecord,
+  CreateCashClosePayload,
+  Operator,
+} from '../types/domain';
+import {
+  formatBusinessDate,
+  formatChileShortDateTime,
+  formatClp,
+  formatSignedClp,
+} from '../utils/format';
+import { ConfirmModal } from './ConfirmModal';
+
+interface CashClosePanelProps {
+  activeOperator: Operator | null;
+  onRequestOperatorPin: (reason?: string) => void;
+}
+
+const HISTORY_LIMIT = 30;
+const MAX_CLP_INPUT = 100_000_000;
+
+function parseNonNegativeClp(raw: string): number | null {
+  const cleaned = raw.replace(/[^\d]/g, '');
+  if (cleaned === '') {
+    return null;
+  }
+  const parsed = Number.parseInt(cleaned, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_CLP_INPUT) {
+    return null;
+  }
+  return parsed;
+}
+
+function getDifferenceDescriptor(diffClp: number): {
+  label: string;
+  tone: 'ok' | 'warning' | 'danger';
+} {
+  if (diffClp === 0) {
+    return { label: 'Cuadrado', tone: 'ok' };
+  }
+  if (diffClp > 0) {
+    return { label: 'Sobrante', tone: 'warning' };
+  }
+  return { label: 'Faltante', tone: 'danger' };
+}
+
+export function CashClosePanel({
+  activeOperator,
+  onRequestOperatorPin,
+}: CashClosePanelProps) {
+  const [preview, setPreview] = useState<CashClosePreviewResponse | null>(null);
+  const [history, setHistory] = useState<CashCloseRecord[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [openingCashInput, setOpeningCashInput] = useState('0');
+  const [countedCashInput, setCountedCashInput] = useState('');
+  const [noteInput, setNoteInput] = useState('');
+
+  const [formError, setFormError] = useState<string | null>(null);
+  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
+
+  const [pendingClose, setPendingClose] = useState<{
+    payload: CreateCashClosePayload;
+    expectedCashClp: number;
+    differenceClp: number;
+    businessDate: string;
+    operatorName: string;
+  } | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const submittingRef = useRef(false);
+  const controllerRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
+  const loadData = useCallback(async () => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+
+    const seq = loadSeqRef.current + 1;
+    loadSeqRef.current = seq;
+
+    setIsLoading(true);
+    setLoadError(null);
+
+    try {
+      const [loadedPreview, loadedHistory] = await Promise.all([
+        fetchCashClosePreview(controller.signal),
+        fetchCashCloseHistory(HISTORY_LIMIT, controller.signal),
+      ]);
+
+      if (loadSeqRef.current !== seq) {
+        return;
+      }
+
+      setPreview(loadedPreview);
+      setHistory(loadedHistory);
+    } catch (error) {
+      if (controller.signal.aborted || loadSeqRef.current !== seq) {
+        return;
+      }
+      console.error('Error al cargar el arqueo de caja:', error);
+      setLoadError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo cargar el estado de caja del día.'
+      );
+    } finally {
+      if (loadSeqRef.current === seq) {
+        setIsLoading(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadData();
+    return () => {
+      controllerRef.current?.abort();
+    };
+  }, [loadData]);
+
+  const parsedOpening = useMemo(
+    () => parseNonNegativeClp(openingCashInput),
+    [openingCashInput]
+  );
+  const parsedCounted = useMemo(
+    () => parseNonNegativeClp(countedCashInput),
+    [countedCashInput]
+  );
+
+  const liveExpectedCashClp = useMemo(() => {
+    if (!preview || parsedOpening === null) {
+      return null;
+    }
+    return parsedOpening + preview.cashSalesClp + preview.fiadoPaymentsClp;
+  }, [preview, parsedOpening]);
+
+  const liveDifferenceClp = useMemo(() => {
+    if (liveExpectedCashClp === null || parsedCounted === null) {
+      return null;
+    }
+    return parsedCounted - liveExpectedCashClp;
+  }, [liveExpectedCashClp, parsedCounted]);
+
+  const handleSubmitForm = (event: FormEvent) => {
+    event.preventDefault();
+    setFormError(null);
+    setFeedbackSuccess(null);
+
+    if (!preview) {
+      setFormError('Espere a que carguen los totales del día.');
+      return;
+    }
+
+    if (preview.alreadyClosedToday) {
+      setFormError('Ya existe un arqueo oficial registrado para hoy.');
+      return;
+    }
+
+    if (!activeOperator) {
+      onRequestOperatorPin(
+        'Ingrese su PIN de operador para registrar el arqueo de caja del día.'
+      );
+      return;
+    }
+
+    if (parsedOpening === null) {
+      setFormError('Ingrese una caja inicial válida ($0 o mayor).');
+      return;
+    }
+
+    if (parsedCounted === null) {
+      setFormError('Ingrese el efectivo contado en caja ($0 o mayor).');
+      return;
+    }
+
+    const expectedCashClp =
+      parsedOpening + preview.cashSalesClp + preview.fiadoPaymentsClp;
+    const differenceClp = parsedCounted - expectedCashClp;
+    const trimmedNote = noteInput.trim();
+
+    setPendingClose({
+      payload: {
+        operatorId: activeOperator.id,
+        openingCashClp: parsedOpening,
+        countedCashClp: parsedCounted,
+        note: trimmedNote === '' ? null : trimmedNote,
+      },
+      expectedCashClp,
+      differenceClp,
+      businessDate: preview.businessDate,
+      operatorName: activeOperator.name,
+    });
+  };
+
+  const handleConfirmClose = async () => {
+    if (!pendingClose || submittingRef.current) {
+      return;
+    }
+
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setFormError(null);
+    setFeedbackSuccess(null);
+
+    try {
+      const result = await createCashClose(pendingClose.payload);
+      const saved = result.cashClose;
+      const descriptor = getDifferenceDescriptor(saved.differenceClp);
+
+      setPendingClose(null);
+      setCountedCashInput('');
+      setNoteInput('');
+      setFeedbackSuccess(
+        `Arqueo del ${formatBusinessDate(saved.businessDate)} guardado por ${saved.operatorName}. Esperado: ${formatClp(saved.expectedCashClp)} · Contado: ${formatClp(saved.countedCashClp)} · ${descriptor.label} (${formatSignedClp(saved.differenceClp)}).`
+      );
+      await loadData();
+    } catch (error) {
+      console.error('Error al registrar arqueo de caja:', error);
+      setPendingClose(null);
+      setFormError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo registrar el arqueo de caja.'
+      );
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const diffDescriptor =
+    liveDifferenceClp === null
+      ? null
+      : getDifferenceDescriptor(liveDifferenceClp);
+
+  return (
+    <div className="reports-stack">
+      <section className="panel">
+        <div className="reports-section-header">
+          <div>
+            <h3 className="panel-title">
+              Arqueo de caja del día
+              {preview ? ` · ${formatBusinessDate(preview.businessDate)}` : ''}
+            </h3>
+            <p className="panel-subtitle">
+              Totales calculados en vivo en horario de Chile (America/Santiago).
+              Al confirmar, el servidor recalcula todo de forma segura.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn--secondary btn--sm"
+            onClick={() => void loadData()}
+            disabled={isLoading || isSubmitting}
+          >
+            {isLoading ? 'Actualizando…' : 'Actualizar'}
+          </button>
+        </div>
+
+        {loadError && (
+          <div className="alert alert--error" role="alert">
+            {loadError}
+          </div>
+        )}
+
+        {feedbackSuccess && (
+          <div className="alert alert--success" role="status">
+            {feedbackSuccess}
+          </div>
+        )}
+
+        {formError && (
+          <div className="alert alert--error" role="alert">
+            {formError}
+          </div>
+        )}
+
+        {isLoading && !preview ? (
+          <p className="muted">Cargando movimientos del día…</p>
+        ) : preview ? (
+          <>
+            <div className="reports-kpi-grid">
+              <div className="kpi-card">
+                <span className="kpi-label">Ventas en efectivo hoy</span>
+                <strong className="kpi-value">
+                  {formatClp(preview.cashSalesClp)}
+                </strong>
+                <span className="reports-kpi-meta">
+                  {preview.cashSalesCount}{' '}
+                  {preview.cashSalesCount === 1 ? 'venta' : 'ventas'}
+                </span>
+              </div>
+
+              <div className="kpi-card">
+                <span className="kpi-label">Abonos de fiado hoy</span>
+                <strong className="kpi-value">
+                  {formatClp(preview.fiadoPaymentsClp)}
+                </strong>
+                <span className="reports-kpi-meta">
+                  {preview.fiadoPaymentsCount}{' '}
+                  {preview.fiadoPaymentsCount === 1 ? 'abono' : 'abonos'} en
+                  efectivo
+                </span>
+              </div>
+
+              <div className="kpi-card">
+                <span className="kpi-label">Fiado otorgado hoy (ref.)</span>
+                <strong className="kpi-value">
+                  {formatClp(preview.fiadoChargesClp)}
+                </strong>
+                <span className="reports-kpi-meta">
+                  {preview.fiadoChargesCount}{' '}
+                  {preview.fiadoChargesCount === 1 ? 'cargo' : 'cargos'} · no
+                  suma a caja
+                </span>
+              </div>
+
+              <div className="kpi-card">
+                <span className="kpi-label">Merma registrada hoy (ref.)</span>
+                <strong className="kpi-value">
+                  {formatClp(preview.mermaLossClp)}
+                </strong>
+                <span className="reports-kpi-meta">
+                  {preview.mermaCount}{' '}
+                  {preview.mermaCount === 1 ? 'registro' : 'registros'} · costo
+                  perdido
+                </span>
+              </div>
+            </div>
+
+            {preview.alreadyClosedToday && preview.existingClose ? (
+              <div className="alert alert--warning reports-closed-banner" role="status">
+                <strong>
+                  Cierre diario ya registrado para el{' '}
+                  {formatBusinessDate(preview.existingClose.businessDate)}
+                </strong>
+                <p className="reports-closed-detail">
+                  Registrado por{' '}
+                  <strong>{preview.existingClose.operatorName}</strong> a las{' '}
+                  {formatChileShortDateTime(preview.existingClose.closedAt)}.
+                  Caja inicial:{' '}
+                  <strong>
+                    {formatClp(preview.existingClose.openingCashClp)}
+                  </strong>{' '}
+                  · Esperado:{' '}
+                  <strong>
+                    {formatClp(preview.existingClose.expectedCashClp)}
+                  </strong>{' '}
+                  · Contado:{' '}
+                  <strong>
+                    {formatClp(preview.existingClose.countedCashClp)}
+                  </strong>{' '}
+                  · Diferencia:{' '}
+                  <strong>
+                    {formatSignedClp(preview.existingClose.differenceClp)} (
+                    {
+                      getDifferenceDescriptor(
+                        preview.existingClose.differenceClp
+                      ).label
+                    }
+                    )
+                  </strong>
+                  .
+                </p>
+              </div>
+            ) : (
+              <form className="reports-close-form" onSubmit={handleSubmitForm}>
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label
+                      htmlFor="cash-close-opening"
+                      className="field-label"
+                    >
+                      Caja inicial ($)
+                    </label>
+                    <input
+                      id="cash-close-opening"
+                      type="text"
+                      inputMode="numeric"
+                      className="text-input"
+                      placeholder="Ej: 20000"
+                      value={openingCashInput}
+                      onChange={(event) => {
+                        setOpeningCashInput(
+                          event.target.value.replace(/[^\d]/g, '')
+                        );
+                        setFormError(null);
+                      }}
+                      disabled={isSubmitting}
+                      required
+                    />
+                    <span className="field-hint">
+                      Sencillo con el que partió la caja hoy ($0 o más).
+                    </span>
+                  </div>
+
+                  <div className="field">
+                    <label
+                      htmlFor="cash-close-counted"
+                      className="field-label"
+                    >
+                      Efectivo contado ($)
+                    </label>
+                    <input
+                      id="cash-close-counted"
+                      type="text"
+                      inputMode="numeric"
+                      className="text-input"
+                      placeholder="Ej: 145500"
+                      value={countedCashInput}
+                      onChange={(event) => {
+                        setCountedCashInput(
+                          event.target.value.replace(/[^\d]/g, '')
+                        );
+                        setFormError(null);
+                      }}
+                      disabled={isSubmitting}
+                      required
+                    />
+                    <span className="field-hint">
+                      Total real contado físicamente en el cajón.
+                    </span>
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="cash-close-note" className="field-label">
+                    Nota del cierre (opcional)
+                  </label>
+                  <input
+                    id="cash-close-note"
+                    type="text"
+                    className="text-input"
+                    maxLength={240}
+                    placeholder="Ej: Sin novedades, vuelto ok"
+                    value={noteInput}
+                    onChange={(event) => setNoteInput(event.target.value)}
+                    disabled={isSubmitting}
+                  />
+                </div>
+
+                <div
+                  className={`cash-preview-box ${
+                    diffDescriptor
+                      ? `cash-preview-box--${diffDescriptor.tone}`
+                      : ''
+                  }`}
+                >
+                  <div className="cash-preview-item">
+                    <span className="cash-preview-label">
+                      Efectivo esperado en caja
+                    </span>
+                    <strong className="cash-preview-value">
+                      {liveExpectedCashClp === null
+                        ? '—'
+                        : formatClp(liveExpectedCashClp)}
+                    </strong>
+                    <span className="cash-preview-sub">
+                      Caja inicial + Ventas efectivo + Abonos fiado
+                    </span>
+                  </div>
+
+                  <div className="cash-preview-item">
+                    <span className="cash-preview-label">
+                      Diferencia estimada
+                    </span>
+                    <strong className="cash-preview-value">
+                      {liveDifferenceClp === null
+                        ? 'Ingrese efectivo contado'
+                        : `${formatSignedClp(liveDifferenceClp)} · ${diffDescriptor?.label ?? ''}`}
+                    </strong>
+                    <span className="cash-preview-sub">
+                      {liveDifferenceClp === null
+                        ? 'Contado − Esperado'
+                        : liveDifferenceClp === 0
+                          ? 'La caja cuadra exacto.'
+                          : liveDifferenceClp > 0
+                            ? 'Hay efectivo a favor respecto a lo registrado.'
+                            : 'Falta efectivo respecto a lo registrado.'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="inventory-form-actions">
+                  <button
+                    type="submit"
+                    className="btn btn--primary"
+                    disabled={isSubmitting}
+                  >
+                    {isSubmitting
+                      ? 'Guardando cierre…'
+                      : 'Cerrar caja del día'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </>
+        ) : null}
+      </section>
+
+      <section className="panel">
+        <div className="reports-section-header">
+          <div>
+            <h3 className="panel-title">Historial de cierres diarios</h3>
+            <p className="panel-subtitle">
+              Últimos arqueos registrados, ordenados del más reciente al más
+              antiguo.
+            </p>
+          </div>
+        </div>
+
+        {history.length === 0 ? (
+          <p className="muted">Aún no hay arqueos de caja registrados.</p>
+        ) : (
+          <div className="table-scroll">
+            <table className="catalog-table">
+              <thead>
+                <tr>
+                  <th>Fecha</th>
+                  <th className="numeric">Caja inicial</th>
+                  <th className="numeric">Ventas efec.</th>
+                  <th className="numeric">Abonos fiado</th>
+                  <th className="numeric">Esperado</th>
+                  <th className="numeric">Contado</th>
+                  <th className="numeric">Diferencia</th>
+                  <th className="numeric">Fiado día</th>
+                  <th className="numeric">Merma día</th>
+                  <th>Operador</th>
+                  <th>Nota</th>
+                </tr>
+              </thead>
+              <tbody>
+                {history.map((item) => {
+                  const diff = getDifferenceDescriptor(item.differenceClp);
+                  return (
+                    <tr key={item.id}>
+                      <td>
+                        <strong>{formatBusinessDate(item.businessDate)}</strong>
+                        <div className="table-subtext">
+                          {formatChileShortDateTime(item.closedAt)}
+                        </div>
+                      </td>
+                      <td className="numeric">
+                        {formatClp(item.openingCashClp)}
+                      </td>
+                      <td className="numeric">
+                        {formatClp(item.cashSalesClp)}
+                      </td>
+                      <td className="numeric">
+                        {formatClp(item.fiadoPaymentsClp)}
+                      </td>
+                      <td className="numeric">
+                        <strong>{formatClp(item.expectedCashClp)}</strong>
+                      </td>
+                      <td className="numeric">
+                        <strong>{formatClp(item.countedCashClp)}</strong>
+                      </td>
+                      <td className="numeric">
+                        <span className={`pill pill--${diff.tone}`}>
+                          {formatSignedClp(item.differenceClp)} ({diff.label})
+                        </span>
+                      </td>
+                      <td className="numeric">
+                        {formatClp(item.fiadoChargesClp)}
+                      </td>
+                      <td className="numeric">
+                        {formatClp(item.mermaLossClp)}
+                      </td>
+                      <td>{item.operatorName}</td>
+                      <td>{item.note ?? '—'}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <ConfirmModal
+        open={pendingClose !== null}
+        title="Confirmar cierre de caja del día"
+        message={
+          pendingClose
+            ? `Se registrará el arqueo oficial del ${formatBusinessDate(pendingClose.businessDate)} por ${pendingClose.operatorName}. Caja inicial: ${formatClp(pendingClose.payload.openingCashClp)} · Esperado: ${formatClp(pendingClose.expectedCashClp)} · Contado: ${formatClp(pendingClose.payload.countedCashClp)} · Diferencia: ${formatSignedClp(pendingClose.differenceClp)} (${getDifferenceDescriptor(pendingClose.differenceClp).label}). Solo se permite un cierre oficial por día.`
+            : ''
+        }
+        confirmLabel="Sí, registrar arqueo"
+        tone={
+          pendingClose && pendingClose.differenceClp < 0 ? 'warning' : 'primary'
+        }
+        busy={isSubmitting}
+        onConfirm={() => void handleConfirmClose()}
+        onCancel={() => {
+          if (!isSubmitting) {
+            setPendingClose(null);
+          }
+        }}
+      />
+    </div>
+  );
+}
