@@ -65,7 +65,7 @@ export async function updateProduct(
 
 export async function patchProductPrice(
   id: number,
-  payload: { salePriceClp: number; costClp?: number }
+  payload: { salePriceClp: number; costClp?: number; operatorId: number }
 ): Promise<Product> {
   const data = await apiRequest<{ product: Product }>(
     `/api/products/${id}/price`,

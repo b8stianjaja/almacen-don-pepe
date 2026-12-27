@@ -1,17 +1,54 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { fetchFiadoCustomers } from './api/fiado';
 import { fetchHealth, type HealthData } from './api/health';
+import { fetchOperators } from './api/operators';
 import { fetchProducts } from './api/products';
 import { fetchRecentSales } from './api/sales';
 import { CatalogView } from './components/CatalogView';
 import { CounterView } from './components/CounterView';
-import type { Product, RecentSalesResponse } from './types/domain';
+import { FiadoView } from './components/FiadoView';
+import { OperatorPinModal } from './components/OperatorPinModal';
+import type {
+  FiadoCustomer,
+  Operator,
+  Product,
+  RecentSalesResponse,
+} from './types/domain';
 
-type ActiveTab = 'counter' | 'catalog';
+type ActiveTab = 'counter' | 'fiado' | 'catalog';
 
 type ConnectionState =
   | { status: 'loading' }
   | { status: 'connected'; data: HealthData }
   | { status: 'error'; title: string; detail: string };
+
+const OPERATOR_STORAGE_KEY = 'almacen_don_pepe_active_operator_id';
+
+function readStoredOperatorId(): number | null {
+  try {
+    const raw = window.sessionStorage.getItem(OPERATOR_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+  } catch (error) {
+    console.warn('No se pudo leer el operador activo desde sessionStorage:', error);
+    return null;
+  }
+}
+
+function writeStoredOperatorId(operatorId: number | null): void {
+  try {
+    if (operatorId === null) {
+      window.sessionStorage.removeItem(OPERATOR_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(OPERATOR_STORAGE_KEY, String(operatorId));
+    }
+  } catch (error) {
+    console.warn('No se pudo guardar el operador activo en sessionStorage:', error);
+  }
+}
 
 export function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('counter');
@@ -22,6 +59,13 @@ export function App() {
   const [recentSales, setRecentSales] = useState<RecentSalesResponse | null>(
     null
   );
+  const [operators, setOperators] = useState<Operator[]>([]);
+  const [activeOperator, setActiveOperator] = useState<Operator | null>(null);
+  const [fiadoCustomers, setFiadoCustomers] = useState<FiadoCustomer[]>([]);
+
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinModalReason, setPinModalReason] = useState<string | null>(null);
+
   const [isLoadingData, setIsLoadingData] = useState(true);
   const [dataError, setDataError] = useState<string | null>(null);
 
@@ -57,9 +101,19 @@ export function App() {
 
       setConnection({ status: 'connected', data: healthResult.data });
 
-      const [loadedProducts, loadedRecentSales] = await Promise.all([
+      const [
+        loadedProducts,
+        loadedRecentSales,
+        loadedOperators,
+        loadedCustomers,
+      ] = await Promise.all([
         fetchProducts({ includeInactive: true, signal: controller.signal }),
         fetchRecentSales(12, controller.signal),
+        fetchOperators(controller.signal),
+        fetchFiadoCustomers({
+          includeInactive: true,
+          signal: controller.signal,
+        }),
       ]);
 
       if (loadIdRef.current !== currentLoadId) {
@@ -68,6 +122,19 @@ export function App() {
 
       setProducts(loadedProducts);
       setRecentSales(loadedRecentSales);
+      setOperators(loadedOperators);
+      setFiadoCustomers(loadedCustomers);
+
+      setActiveOperator((prev) => {
+        const candidateId = prev?.id ?? readStoredOperatorId();
+        if (candidateId === null) {
+          return null;
+        }
+        const matched =
+          loadedOperators.find((op) => op.id === candidateId) ?? null;
+        writeStoredOperatorId(matched ? matched.id : null);
+        return matched;
+      });
     } catch (error) {
       if (controller.signal.aborted || loadIdRef.current !== currentLoadId) {
         return;
@@ -76,7 +143,7 @@ export function App() {
       setDataError(
         error instanceof Error
           ? error.message
-          : 'No se pudieron cargar los productos ni las ventas.'
+          : 'No se pudieron cargar los datos del almacén.'
       );
     } finally {
       if (loadIdRef.current === currentLoadId) {
@@ -95,6 +162,29 @@ export function App() {
     setRecentSales(loadedRecentSales);
   }, []);
 
+  const refreshFiadoCustomers = useCallback(async () => {
+    const loadedCustomers = await fetchFiadoCustomers({
+      includeInactive: true,
+    });
+    setFiadoCustomers(loadedCustomers);
+  }, []);
+
+  const handleRequestOperatorPin = useCallback((reason?: string) => {
+    setPinModalReason(reason ?? null);
+    setPinModalOpen(true);
+  }, []);
+
+  const handleOperatorAuthenticated = useCallback((operator: Operator) => {
+    setActiveOperator(operator);
+    writeStoredOperatorId(operator.id);
+    setPinModalReason(null);
+  }, []);
+
+  const handleLockOperator = useCallback(() => {
+    setActiveOperator(null);
+    writeStoredOperatorId(null);
+  }, []);
+
   useEffect(() => {
     void loadWorkspaceData();
     return () => {
@@ -108,7 +198,7 @@ export function App() {
         <div className="topbar-inner">
           <div className="brand">
             <h1 className="brand-title">Almacén Don Pepe</h1>
-            <span className="brand-subtitle">Mostrador y catálogo local</span>
+            <span className="brand-subtitle">Mostrador, fiado y catálogo local</span>
           </div>
 
           <nav className="nav-tabs" aria-label="Navegación principal">
@@ -124,6 +214,15 @@ export function App() {
             <button
               type="button"
               className={`nav-tab ${
+                activeTab === 'fiado' ? 'nav-tab--active' : ''
+              }`}
+              onClick={() => setActiveTab('fiado')}
+            >
+              Fiado vecinos
+            </button>
+            <button
+              type="button"
+              className={`nav-tab ${
                 activeTab === 'catalog' ? 'nav-tab--active' : ''
               }`}
               onClick={() => setActiveTab('catalog')}
@@ -132,17 +231,54 @@ export function App() {
             </button>
           </nav>
 
-          <div className="topbar-status" aria-live="polite">
-            <span
-              className={`connection-pill connection-pill--${connection.status}`}
-            >
-              <span className="connection-dot" aria-hidden="true" />
-              {connection.status === 'loading'
-                ? 'Verificando…'
-                : connection.status === 'connected'
-                  ? `Conectado (${connection.data.database.journalMode.toUpperCase()})`
-                  : 'Sin conexión'}
-            </span>
+          <div className="topbar-right">
+            <div className="operator-bar" aria-live="polite">
+              {activeOperator ? (
+                <>
+                  <span className="operator-pill operator-pill--active">
+                    <span className="operator-pill-label">Operador:</span>
+                    <strong>{activeOperator.name}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() => handleRequestOperatorPin()}
+                  >
+                    Cambiar PIN
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    onClick={handleLockOperator}
+                    title="Cerrar turno actual"
+                  >
+                    Bloquear
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn--warning btn--sm"
+                  onClick={() => handleRequestOperatorPin()}
+                  disabled={connection.status !== 'connected'}
+                >
+                  Ingresar PIN de operador
+                </button>
+              )}
+            </div>
+
+            <div className="topbar-status" aria-live="polite">
+              <span
+                className={`connection-pill connection-pill--${connection.status}`}
+              >
+                <span className="connection-dot" aria-hidden="true" />
+                {connection.status === 'loading'
+                  ? 'Verificando…'
+                  : connection.status === 'connected'
+                    ? `Conectado (${connection.data.database.journalMode.toUpperCase()})`
+                    : 'Sin conexión'}
+              </span>
+            </div>
           </div>
         </div>
       </header>
@@ -174,19 +310,51 @@ export function App() {
           <CounterView
             products={products}
             recentSales={recentSales}
+            fiadoCustomers={fiadoCustomers}
+            activeOperator={activeOperator}
             isLoadingData={isLoadingData}
-            onSaleRecorded={async () => {
-              await refreshRecentSales();
+            onRequestOperatorPin={handleRequestOperatorPin}
+            onSaleRecorded={async (sale) => {
+              if (sale.paymentMethod === 'fiado') {
+                await Promise.all([
+                  refreshRecentSales(),
+                  refreshFiadoCustomers(),
+                ]);
+              } else {
+                await refreshRecentSales();
+              }
             }}
+          />
+        ) : activeTab === 'fiado' ? (
+          <FiadoView
+            customers={fiadoCustomers}
+            isLoading={isLoadingData}
+            activeOperator={activeOperator}
+            onRequestOperatorPin={handleRequestOperatorPin}
+            onCustomersChanged={refreshFiadoCustomers}
           />
         ) : (
           <CatalogView
             products={products}
             isLoading={isLoadingData}
+            activeOperator={activeOperator}
+            onRequestOperatorPin={handleRequestOperatorPin}
             onProductsChanged={refreshProducts}
           />
         )}
       </main>
+
+      <OperatorPinModal
+        open={pinModalOpen}
+        operators={operators}
+        currentOperator={activeOperator}
+        reason={pinModalReason}
+        onAuthenticated={handleOperatorAuthenticated}
+        onClose={() => {
+          setPinModalOpen(false);
+          setPinModalReason(null);
+        }}
+      />
     </div>
   );
 }

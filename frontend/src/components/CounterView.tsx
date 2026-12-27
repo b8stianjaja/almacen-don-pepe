@@ -3,6 +3,8 @@ import { lookupProductByBarcode } from '../api/products';
 import { createQuickSale } from '../api/sales';
 import type {
   CreateSalePayload,
+  FiadoCustomer,
+  Operator,
   PaymentMethod,
   Product,
   RecentSalesResponse,
@@ -14,6 +16,7 @@ import {
   CATEGORY_LABELS,
   formatChileTime,
   formatClp,
+  formatFiadoBalanceLabel,
   formatGrams,
   formatPriceWithUnit,
   formatSaleQuantity,
@@ -22,11 +25,15 @@ import {
   PAYMENT_METHOD_LABELS,
   PRICING_MODE_LABELS,
 } from '../utils/format';
+import { ConfirmModal } from './ConfirmModal';
 
 interface CounterViewProps {
   products: Product[];
   recentSales: RecentSalesResponse | null;
+  fiadoCustomers: FiadoCustomer[];
+  activeOperator: Operator | null;
   isLoadingData: boolean;
+  onRequestOperatorPin: (reason?: string) => void;
   onSaleRecorded: (sale: SaleRecord) => Promise<void>;
 }
 
@@ -46,7 +53,10 @@ function normalizeText(value: string): string {
 export function CounterView({
   products,
   recentSales,
+  fiadoCustomers,
+  activeOperator,
   isLoadingData,
+  onRequestOperatorPin,
   onSaleRecorded,
 }: CounterViewProps) {
   const [searchTerm, setSearchTerm] = useState('');
@@ -61,6 +71,12 @@ export function CounterView({
   const [gramsInput, setGramsInput] = useState('500');
   const [reverseClpInput, setReverseClpInput] = useState('1000');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cash');
+  const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(
+    null
+  );
+  const [neighborFilter, setNeighborFilter] = useState('');
+  const [pendingOverLimitPayload, setPendingOverLimitPayload] =
+    useState<CreateSalePayload | null>(null);
 
   const [isLookingUpBarcode, setIsLookingUpBarcode] = useState(false);
   const [isSubmittingSale, setIsSubmittingSale] = useState(false);
@@ -82,6 +98,35 @@ export function CounterView({
     () => activeProducts.filter((product) => product.quickAccess),
     [activeProducts]
   );
+
+  const activeNeighbors = useMemo(
+    () => fiadoCustomers.filter((customer) => customer.active),
+    [fiadoCustomers]
+  );
+
+  const filteredNeighbors = useMemo(() => {
+    const normalized = normalizeText(neighborFilter);
+    if (normalized === '') {
+      return activeNeighbors;
+    }
+    return activeNeighbors.filter((neighbor) => {
+      const nameMatch = normalizeText(neighbor.name).includes(normalized);
+      const noteMatch =
+        neighbor.nicknameOrNote !== null &&
+        normalizeText(neighbor.nicknameOrNote).includes(normalized);
+      return nameMatch || noteMatch;
+    });
+  }, [activeNeighbors, neighborFilter]);
+
+  const selectedNeighbor = useMemo(() => {
+    if (selectedCustomerId === null) {
+      return null;
+    }
+    return (
+      activeNeighbors.find((neighbor) => neighbor.id === selectedCustomerId) ??
+      null
+    );
+  }, [activeNeighbors, selectedCustomerId]);
 
   const selectedProduct = useMemo(() => {
     if (selectedProductId === null) {
@@ -139,6 +184,9 @@ export function CounterView({
     setGramsInput('500');
     setReverseClpInput('1000');
     setPaymentMethod('cash');
+    setSelectedCustomerId(null);
+    setNeighborFilter('');
+    setPendingOverLimitPayload(null);
     setLookupFeedback(null);
     setSaleError(null);
 
@@ -304,6 +352,79 @@ export function CounterView({
     quantityInput,
   ]);
 
+  const projectedFiadoBalanceClp =
+    paymentMethod === 'fiado' && selectedNeighbor && calculation.valid
+      ? selectedNeighbor.currentBalanceClp + calculation.totalClp
+      : null;
+
+  const exceedsSoftLimit =
+    paymentMethod === 'fiado' &&
+    selectedNeighbor !== null &&
+    selectedNeighbor.creditLimitClp !== null &&
+    projectedFiadoBalanceClp !== null &&
+    projectedFiadoBalanceClp > selectedNeighbor.creditLimitClp;
+
+  const commitSale = async (payload: CreateSalePayload) => {
+    if (submittingSaleRef.current) {
+      return;
+    }
+
+    submittingSaleRef.current = true;
+    setIsSubmittingSale(true);
+    setSaleError(null);
+    setSaleSuccess(null);
+
+    try {
+      const response = await createQuickSale(payload);
+      const savedSale = response.sale;
+      const quantityText = formatSaleQuantity(
+        savedSale.pricingMode,
+        savedSale.quantity,
+        savedSale.grams
+      );
+
+      const fiadoSuffix =
+        savedSale.paymentMethod === 'fiado' && response.customer
+          ? ` · Vecino: ${response.customer.name} (nuevo saldo: ${formatFiadoBalanceLabel(
+              response.customer.currentBalanceClp
+            )})`
+          : '';
+
+      setSaleSuccess(
+        `Venta registrada: ${savedSale.productName} (${quantityText}) — ${formatClp(
+          savedSale.totalClp
+        )} · ${PAYMENT_METHOD_LABELS[savedSale.paymentMethod]}${fiadoSuffix}`
+      );
+      setPendingOverLimitPayload(null);
+
+      // Reset inputs immediately after backend commit so a refresh hiccup cannot cause a duplicate charge.
+      setQuantityInput('1');
+      setPaymentMethod('cash');
+      setSelectedCustomerId(null);
+      setNeighborFilter('');
+      searchInputRef.current?.focus();
+
+      try {
+        await onSaleRecorded(savedSale);
+      } catch (refreshError) {
+        console.error('Error al actualizar totales tras registrar la venta:', refreshError);
+        setSaleError(
+          'La venta quedó registrada, pero no se pudo actualizar el resumen en pantalla. Recargue para ver el total actualizado.'
+        );
+      }
+    } catch (error) {
+      setPendingOverLimitPayload(null);
+      setSaleError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo registrar la venta.'
+      );
+    } finally {
+      submittingSaleRef.current = false;
+      setIsSubmittingSale(false);
+    }
+  };
+
   const handleRecordSale = async (event?: React.FormEvent) => {
     if (event) {
       event.preventDefault();
@@ -313,10 +434,30 @@ export function CounterView({
       return;
     }
 
+    if (!activeOperator) {
+      setSaleError(
+        'Debe ingresar su PIN de operador antes de registrar una venta.'
+      );
+      onRequestOperatorPin(
+        'Active su PIN de operador para registrar ventas en el mostrador.'
+      );
+      return;
+    }
+
+    if (paymentMethod === 'fiado' && !selectedNeighbor) {
+      setSaleError('Seleccione un vecino antes de registrar una venta fiada.');
+      return;
+    }
+
     const payload: CreateSalePayload = {
+      operatorId: activeOperator.id,
       productId: selectedProduct.id,
       paymentMethod,
     };
+
+    if (paymentMethod === 'fiado' && selectedNeighbor) {
+      payload.customerId = selectedNeighbor.id;
+    }
 
     if (isWeightedMode(selectedProduct.pricingMode)) {
       if (weightMode === 'grams') {
@@ -343,39 +484,13 @@ export function CounterView({
       payload.quantity = quantity;
     }
 
-    submittingSaleRef.current = true;
-    setIsSubmittingSale(true);
-    setSaleError(null);
-    setSaleSuccess(null);
-
-    try {
-      const savedSale = await createQuickSale(payload);
-      const quantityText = formatSaleQuantity(
-        savedSale.pricingMode,
-        savedSale.quantity,
-        savedSale.grams
-      );
-      setSaleSuccess(
-        `Venta registrada: ${savedSale.productName} (${quantityText}) — ${formatClp(
-          savedSale.totalClp
-        )} · ${PAYMENT_METHOD_LABELS[savedSale.paymentMethod]}`
-      );
-      await onSaleRecorded(savedSale);
-
-      // Reset inputs for rapid next sale and return focus to barcode/search bar
-      setQuantityInput('1');
-      setPaymentMethod('cash');
-      searchInputRef.current?.focus();
-    } catch (error) {
-      setSaleError(
-        error instanceof Error
-          ? error.message
-          : 'No se pudo registrar la venta.'
-      );
-    } finally {
-      submittingSaleRef.current = false;
-      setIsSubmittingSale(false);
+    // Soft credit limit warning: ask staff to confirm explicitly instead of hard-blocking.
+    if (exceedsSoftLimit) {
+      setPendingOverLimitPayload(payload);
+      return;
     }
+
+    await commitSale(payload);
   };
 
   const adjustQuantity = (delta: number) => {
@@ -756,7 +871,10 @@ export function CounterView({
                     className={`payment-btn ${
                       paymentMethod === 'cash' ? 'payment-btn--active' : ''
                     }`}
-                    onClick={() => setPaymentMethod('cash')}
+                    onClick={() => {
+                      setPaymentMethod('cash');
+                      setSaleError(null);
+                    }}
                     disabled={isSubmittingSale}
                   >
                     Efectivo
@@ -766,18 +884,153 @@ export function CounterView({
                     className={`payment-btn ${
                       paymentMethod === 'fiado' ? 'payment-btn--active' : ''
                     }`}
-                    onClick={() => setPaymentMethod('fiado')}
+                    onClick={() => {
+                      setPaymentMethod('fiado');
+                      setSaleError(null);
+                    }}
                     disabled={isSubmittingSale}
                   >
                     Fiado
                   </button>
                 </div>
+
                 {paymentMethod === 'fiado' && (
-                  <p className="field-hint">
-                    Registra la venta como fiado para estadísticas (la libreta por vecino se agregará en una fase posterior).
-                  </p>
+                  <div className="fiado-selector-box">
+                    <div className="fiado-selector-header">
+                      <label
+                        htmlFor="counter-neighbor-filter"
+                        className="field-label"
+                      >
+                        Seleccione el vecino para anotar en libreta
+                      </label>
+                      {selectedNeighbor && (
+                        <span className="pill pill--info">
+                          Seleccionado: {selectedNeighbor.name}
+                        </span>
+                      )}
+                    </div>
+
+                    {activeNeighbors.length === 0 ? (
+                      <div className="alert alert--warning alert--compact">
+                        No hay vecinos activos en la libreta. Agréguelos primero
+                        en la pestaña <strong>Fiado vecinos</strong>.
+                      </div>
+                    ) : (
+                      <>
+                        {activeNeighbors.length > 5 && (
+                          <input
+                            id="counter-neighbor-filter"
+                            type="text"
+                            className="input"
+                            value={neighborFilter}
+                            onChange={(event) =>
+                              setNeighborFilter(event.target.value)
+                            }
+                            placeholder="Filtrar vecino por nombre o apodo…"
+                            disabled={isSubmittingSale}
+                          />
+                        )}
+
+                        {filteredNeighbors.length === 0 ? (
+                          <p className="empty-inline">
+                            Sin coincidencias para "{neighborFilter}".
+                          </p>
+                        ) : (
+                          <div
+                            className="neighbor-picker-grid"
+                            role="listbox"
+                            aria-label="Vecinos activos para fiado"
+                          >
+                            {filteredNeighbors.map((neighbor) => {
+                              const isChosen =
+                                selectedNeighbor?.id === neighbor.id;
+                              return (
+                                <button
+                                  key={neighbor.id}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isChosen}
+                                  className={`neighbor-pick-tile ${
+                                    isChosen
+                                      ? 'neighbor-pick-tile--selected'
+                                      : ''
+                                  } ${
+                                    neighbor.overCreditLimit
+                                      ? 'neighbor-pick-tile--warn'
+                                      : ''
+                                  }`}
+                                  onClick={() => {
+                                    setSelectedCustomerId(neighbor.id);
+                                    setSaleError(null);
+                                  }}
+                                  disabled={isSubmittingSale}
+                                >
+                                  <span className="neighbor-pick-name">
+                                    {neighbor.name}
+                                  </span>
+                                  {neighbor.nicknameOrNote && (
+                                    <span className="neighbor-pick-note">
+                                      {neighbor.nicknameOrNote}
+                                    </span>
+                                  )}
+                                  <span className="neighbor-pick-balance">
+                                    {formatFiadoBalanceLabel(
+                                      neighbor.currentBalanceClp
+                                    )}
+                                    {neighbor.creditLimitClp !== null
+                                      ? ` · Tope ${formatClp(
+                                          neighbor.creditLimitClp
+                                        )}`
+                                      : ''}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
+
+                    {exceedsSoftLimit &&
+                      selectedNeighbor &&
+                      selectedNeighbor.creditLimitClp !== null &&
+                      projectedFiadoBalanceClp !== null && (
+                        <div
+                          className="alert alert--warning alert--compact"
+                          role="alert"
+                        >
+                          Atención: con esta venta,{' '}
+                          <strong>{selectedNeighbor.name}</strong> quedará con
+                          saldo de{' '}
+                          <strong>{formatClp(projectedFiadoBalanceClp)}</strong>{' '}
+                          (supera su tope referencial de{' '}
+                          {formatClp(selectedNeighbor.creditLimitClp)}). Al
+                          presionar Registrar, se pedirá confirmación.
+                        </div>
+                      )}
+                  </div>
                 )}
               </div>
+
+              {!activeOperator && (
+                <div className="operator-gate-banner" role="alert">
+                  <span>
+                    Ingrese su PIN de operador para habilitar el registro de
+                    ventas.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--sm"
+                    onClick={() =>
+                      onRequestOperatorPin(
+                        'Active su PIN de operador para registrar ventas en el mostrador.'
+                      )
+                    }
+                  >
+                    Ingresar PIN
+                  </button>
+                </div>
+              )}
 
               {/* Big Total + 1-Click Submit */}
               <div className="checkout-bar">
@@ -791,13 +1044,22 @@ export function CounterView({
                 <button
                   type="submit"
                   className="btn btn--success btn--xl"
-                  disabled={isSubmittingSale || !calculation.valid}
+                  disabled={
+                    isSubmittingSale ||
+                    !calculation.valid ||
+                    !activeOperator ||
+                    (paymentMethod === 'fiado' && !selectedNeighbor)
+                  }
                 >
                   {isSubmittingSale
                     ? 'Registrando venta…'
-                    : calculation.valid
-                      ? `Registrar venta (${formatClp(calculation.totalClp)})`
-                      : 'Registrar venta'}
+                    : !activeOperator
+                      ? 'Ingrese PIN para vender'
+                      : calculation.valid
+                        ? paymentMethod === 'fiado'
+                          ? `Anotar fiado (${formatClp(calculation.totalClp)})`
+                          : `Registrar venta (${formatClp(calculation.totalClp)})`
+                        : 'Registrar venta'}
                 </button>
               </div>
             </form>
@@ -874,8 +1136,16 @@ export function CounterView({
                           : ''
                       }
                     >
-                      {PAYMENT_METHOD_LABELS[sale.paymentMethod]}
+                      {sale.paymentMethod === 'fiado' && sale.fiadoCustomerName
+                        ? `Fiado · ${sale.fiadoCustomerName}`
+                        : PAYMENT_METHOD_LABELS[sale.paymentMethod]}
                     </span>
+                    {sale.operatorName && (
+                      <>
+                        <span>·</span>
+                        <span>{sale.operatorName}</span>
+                      </>
+                    )}
                     <span>·</span>
                     <span>{formatChileTime(sale.soldAt)}</span>
                   </div>
@@ -885,6 +1155,33 @@ export function CounterView({
           )}
         </section>
       </aside>
+
+      <ConfirmModal
+        open={pendingOverLimitPayload !== null}
+        title="Confirmar fiado sobre tope referencial"
+        message={
+          selectedNeighbor &&
+          selectedNeighbor.creditLimitClp !== null &&
+          projectedFiadoBalanceClp !== null
+            ? `${selectedNeighbor.name} tiene un tope referencial de ${formatClp(
+                selectedNeighbor.creditLimitClp
+              )}. Con esta venta de ${formatClp(
+                calculation.totalClp
+              )}, su saldo quedará en ${formatClp(
+                projectedFiadoBalanceClp
+              )}. ¿Desea autorizar y anotar el fiado de todas formas?`
+            : 'Esta venta supera el tope referencial del vecino. ¿Desea anotar el fiado de todas formas?'
+        }
+        confirmLabel="Sí, autorizar fiado"
+        tone="warning"
+        busy={isSubmittingSale}
+        onConfirm={() => {
+          if (pendingOverLimitPayload) {
+            void commitSale(pendingOverLimitPayload);
+          }
+        }}
+        onCancel={() => setPendingOverLimitPayload(null)}
+      />
     </div>
   );
 }

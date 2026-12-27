@@ -1,0 +1,429 @@
+import { useEffect, useRef, useState } from 'react';
+import type {
+  CreateFiadoEntryPayload,
+  FiadoCustomer,
+  Operator,
+} from '../types/domain';
+import {
+  formatClp,
+  formatFiadoBalanceLabel,
+  formatSignedClp,
+  parseDigitsToInt,
+} from '../utils/format';
+import { ConfirmModal } from './ConfirmModal';
+
+type EntryModalMode = 'payment' | 'adjustment';
+type AdjustmentDirection = 'decrease' | 'increase';
+
+interface FiadoEntryModalProps {
+  open: boolean;
+  mode: EntryModalMode;
+  customer: FiadoCustomer | null;
+  operator: Operator | null;
+  onSubmitEntry: (payload: CreateFiadoEntryPayload) => Promise<void>;
+  onClose: () => void;
+}
+
+const PAYMENT_PRESETS = [1000, 2000, 5000, 10000, 20000];
+
+export function FiadoEntryModal({
+  open,
+  mode,
+  customer,
+  operator,
+  onSubmitEntry,
+  onClose,
+}: FiadoEntryModalProps) {
+  const [amountInput, setAmountInput] = useState('');
+  const [direction, setDirection] = useState<AdjustmentDirection>('decrease');
+  const [note, setNote] = useState('');
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const submittingRef = useRef(false);
+  const amountInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+
+    setAmountInput('');
+    setDirection('decrease');
+    setNote('');
+    setErrorMessage(null);
+    setConfirmOpen(false);
+    setIsSaving(false);
+    submittingRef.current = false;
+
+    const timer = window.setTimeout(() => {
+      amountInputRef.current?.focus();
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [open, mode, customer?.id]);
+
+  useEffect(() => {
+    if (!open || confirmOpen) {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !submittingRef.current) {
+        onClose();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, confirmOpen, onClose]);
+
+  if (!open || !customer || !operator) {
+    return null;
+  }
+
+  const parsedPositiveAmount = parseDigitsToInt(amountInput);
+  const isAmountValid =
+    parsedPositiveAmount !== null && parsedPositiveAmount > 0;
+
+  const signedDeltaClp = !isAmountValid
+    ? 0
+    : mode === 'payment'
+      ? -parsedPositiveAmount
+      : direction === 'decrease'
+        ? -parsedPositiveAmount
+        : parsedPositiveAmount;
+
+  const projectedBalanceClp = customer.currentBalanceClp + signedDeltaClp;
+  const isOverpayment =
+    mode === 'payment' &&
+    isAmountValid &&
+    customer.currentBalanceClp >= 0 &&
+    projectedBalanceClp < 0;
+
+  const handleReviewBeforeConfirm = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (submittingRef.current) {
+      return;
+    }
+
+    if (!isAmountValid) {
+      setErrorMessage('Ingrese un monto entero mayor a $0.');
+      return;
+    }
+
+    if (mode === 'adjustment' && note.trim() === '') {
+      setErrorMessage(
+        'Debe escribir el motivo del ajuste compensatorio antes de continuar.'
+      );
+      return;
+    }
+
+    setErrorMessage(null);
+    setConfirmOpen(true);
+  };
+
+  const handleConfirmCommit = async () => {
+    if (submittingRef.current || !isAmountValid) {
+      return;
+    }
+
+    const payload: CreateFiadoEntryPayload = {
+      customerId: customer.id,
+      operatorId: operator.id,
+      entryType: mode,
+      amountClp:
+        mode === 'payment' ? parsedPositiveAmount : signedDeltaClp,
+      note: note.trim() === '' ? null : note.trim(),
+    };
+
+    submittingRef.current = true;
+    setIsSaving(true);
+    setErrorMessage(null);
+
+    try {
+      await onSubmitEntry(payload);
+      setConfirmOpen(false);
+      onClose();
+    } catch (error) {
+      setConfirmOpen(false);
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo registrar el movimiento en la libreta.'
+      );
+    } finally {
+      submittingRef.current = false;
+      setIsSaving(false);
+    }
+  };
+
+  const confirmMessage =
+    mode === 'payment'
+      ? `Se registrará un abono de ${formatClp(
+          parsedPositiveAmount ?? 0
+        )} para ${customer.name} (operador: ${operator.name}). El saldo pasará de ${formatFiadoBalanceLabel(
+          customer.currentBalanceClp
+        )} a ${formatFiadoBalanceLabel(projectedBalanceClp)}.${
+          isOverpayment
+            ? ' Atención: el abono supera la deuda actual y dejará saldo a favor del vecino.'
+            : ''
+        } Este movimiento no se podrá editar ni eliminar.`
+      : `Se registrará un ajuste de ${formatSignedClp(signedDeltaClp)} para ${
+          customer.name
+        } (operador: ${operator.name}) con motivo: "${note.trim()}". El saldo pasará de ${formatFiadoBalanceLabel(
+          customer.currentBalanceClp
+        )} a ${formatFiadoBalanceLabel(
+          projectedBalanceClp
+        )}. Este movimiento no se podrá editar ni eliminar.`;
+
+  return (
+    <>
+      <div
+        className="modal-backdrop"
+        role="presentation"
+        onClick={() => {
+          if (!isSaving && !confirmOpen) {
+            onClose();
+          }
+        }}
+      >
+        <div
+          className="modal-card"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="fiado-entry-modal-title"
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="modal-header">
+            <h2 id="fiado-entry-modal-title" className="modal-title">
+              {mode === 'payment'
+                ? 'Registrar abono'
+                : 'Registrar ajuste compensatorio'}
+            </h2>
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={onClose}
+              disabled={isSaving}
+            >
+              Cerrar
+            </button>
+          </div>
+
+          <div className="entry-context-box">
+            <div>
+              <span className="entry-context-label">Vecino</span>
+              <strong className="entry-context-value">{customer.name}</strong>
+            </div>
+            <div>
+              <span className="entry-context-label">Saldo actual</span>
+              <strong className="entry-context-value">
+                {formatFiadoBalanceLabel(customer.currentBalanceClp)}
+              </strong>
+            </div>
+            <div>
+              <span className="entry-context-label">Operador</span>
+              <strong className="entry-context-value">{operator.name}</strong>
+            </div>
+          </div>
+
+          <div className="immutable-notice immutable-notice--compact">
+            Libreta inmutable: una vez confirmado, este registro no se puede
+            modificar ni eliminar.
+          </div>
+
+          <form
+            onSubmit={handleReviewBeforeConfirm}
+            className="form-stack"
+          >
+            {errorMessage && (
+              <div className="alert alert--error" role="alert">
+                {errorMessage}
+              </div>
+            )}
+
+            {mode === 'adjustment' && (
+              <div className="field">
+                <span className="field-label">Tipo de ajuste</span>
+                <div
+                  className="segmented-control segmented-control--tight"
+                  role="tablist"
+                  aria-label="Dirección del ajuste"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={direction === 'decrease'}
+                    className={`segmented-btn ${
+                      direction === 'decrease' ? 'segmented-btn--active' : ''
+                    }`}
+                    onClick={() => setDirection('decrease')}
+                    disabled={isSaving}
+                  >
+                    Descontar deuda (−)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={direction === 'increase'}
+                    className={`segmented-btn ${
+                      direction === 'increase' ? 'segmented-btn--active' : ''
+                    }`}
+                    onClick={() => setDirection('increase')}
+                    disabled={isSaving}
+                  >
+                    Sumar a deuda (+)
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="field">
+              <label htmlFor="fiado-entry-amount" className="field-label">
+                {mode === 'payment'
+                  ? 'Monto abonado (CLP)'
+                  : 'Monto del ajuste (CLP)'}
+              </label>
+              <input
+                ref={amountInputRef}
+                id="fiado-entry-amount"
+                type="text"
+                inputMode="numeric"
+                className="input input--xl input--numeric"
+                value={amountInput}
+                onChange={(event) => {
+                  setAmountInput(event.target.value.replace(/[^\d]/g, ''));
+                  setErrorMessage(null);
+                }}
+                placeholder="Ej: 5000"
+                required
+                disabled={isSaving}
+              />
+
+              {mode === 'payment' && (
+                <div className="preset-row">
+                  {customer.currentBalanceClp > 0 && (
+                    <button
+                      type="button"
+                      className="chip-btn chip-btn--active"
+                      onClick={() =>
+                        setAmountInput(String(customer.currentBalanceClp))
+                      }
+                      disabled={isSaving}
+                    >
+                      Abono total ({formatClp(customer.currentBalanceClp)})
+                    </button>
+                  )}
+                  {PAYMENT_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="chip-btn"
+                      onClick={() => setAmountInput(String(preset))}
+                      disabled={isSaving}
+                    >
+                      {formatClp(preset)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="fiado-entry-note" className="field-label">
+                {mode === 'payment'
+                  ? 'Nota (opcional)'
+                  : 'Motivo del ajuste (obligatorio)'}
+              </label>
+              <input
+                id="fiado-entry-note"
+                type="text"
+                className="input"
+                value={note}
+                onChange={(event) => {
+                  setNote(event.target.value);
+                  setErrorMessage(null);
+                }}
+                placeholder={
+                  mode === 'payment'
+                    ? 'Ej: Abono en efectivo en mostrador'
+                    : 'Ej: Corrección por cobro duplicado de pan'
+                }
+                maxLength={240}
+                required={mode === 'adjustment'}
+                disabled={isSaving}
+              />
+            </div>
+
+            {isAmountValid && (
+              <div
+                className={`balance-preview ${
+                  isOverpayment ? 'balance-preview--warning' : ''
+                }`}
+              >
+                <div className="balance-preview-row">
+                  <span>Movimiento:</span>
+                  <strong>{formatSignedClp(signedDeltaClp)}</strong>
+                </div>
+                <div className="balance-preview-row">
+                  <span>Saldo resultante:</span>
+                  <strong>{formatFiadoBalanceLabel(projectedBalanceClp)}</strong>
+                </div>
+                {isOverpayment && (
+                  <p className="balance-preview-note">
+                    Atención: este abono supera la deuda actual y dejará saldo a
+                    favor del vecino. Revise que no falte ni sobre un cero.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn--secondary"
+                onClick={onClose}
+                disabled={isSaving}
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className={
+                  mode === 'payment' ? 'btn btn--success' : 'btn btn--warning'
+                }
+                disabled={
+                  isSaving ||
+                  !isAmountValid ||
+                  (mode === 'adjustment' && note.trim() === '')
+                }
+              >
+                {mode === 'payment'
+                  ? 'Continuar y confirmar abono'
+                  : 'Continuar y confirmar ajuste'}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <ConfirmModal
+        open={confirmOpen}
+        title={
+          mode === 'payment'
+            ? 'Confirmar abono irreversible'
+            : 'Confirmar ajuste irreversible'
+        }
+        message={confirmMessage}
+        confirmLabel={
+          mode === 'payment' ? 'Sí, registrar abono' : 'Sí, registrar ajuste'
+        }
+        tone={mode === 'payment' ? 'primary' : 'warning'}
+        busy={isSaving}
+        onConfirm={() => void handleConfirmCommit()}
+        onCancel={() => setConfirmOpen(false)}
+      />
+    </>
+  );
+}

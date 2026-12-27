@@ -1,4 +1,5 @@
 import type {
+  FiadoEntryType,
   PaymentMethod,
   PricingMode,
   ProductCategory,
@@ -52,12 +53,61 @@ export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   fiado: 'Fiado',
 };
 
+export const FIADO_ENTRY_TYPE_LABELS: Record<FiadoEntryType, string> = {
+  charge: 'Cargo por venta',
+  payment: 'Abono',
+  adjustment: 'Ajuste',
+};
+
 export function isWeightedMode(mode: PricingMode): boolean {
   return mode === 'weight_g' || mode === 'pan';
 }
 
 export function formatClp(amount: number): string {
-  return `$${integerFormatter.format(Math.round(amount))}`;
+  const rounded = Math.round(amount);
+  if (rounded < 0) {
+    return `-$${integerFormatter.format(Math.abs(rounded))}`;
+  }
+  return `$${integerFormatter.format(rounded)}`;
+}
+
+export function formatSignedClp(amount: number): string {
+  const rounded = Math.round(amount);
+  if (rounded > 0) {
+    return `+$${integerFormatter.format(rounded)}`;
+  }
+  if (rounded < 0) {
+    return `-$${integerFormatter.format(Math.abs(rounded))}`;
+  }
+  return '$0';
+}
+
+export function formatFiadoBalanceLabel(balanceClp: number): string {
+  if (balanceClp > 0) {
+    return `Debe ${formatClp(balanceClp)}`;
+  }
+  if (balanceClp < 0) {
+    return `A favor ${formatClp(Math.abs(balanceClp))}`;
+  }
+  return 'Al día ($0)';
+}
+
+export function formatDaysAgoLabel(days: number): string {
+  if (days <= 0) {
+    return 'hoy';
+  }
+  if (days === 1) {
+    return 'hace 1 día';
+  }
+  return `hace ${integerFormatter.format(days)} días`;
+}
+
+export function formatChileShortDateTime(isoTimestamp: string): string {
+  const parsed = new Date(isoTimestamp);
+  if (Number.isNaN(parsed.getTime())) {
+    return '—';
+  }
+  return chileanDateTimeFormatter.format(parsed);
 }
 
 export function formatPriceWithUnit(amount: number, mode: PricingMode): string {

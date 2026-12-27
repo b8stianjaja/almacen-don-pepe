@@ -1,18 +1,17 @@
 import { apiRequest } from './client';
 import type {
   CreateSalePayload,
+  CreateSaleResponse,
   RecentSalesResponse,
-  SaleRecord,
 } from '../types/domain';
 
 export async function createQuickSale(
   payload: CreateSalePayload
-): Promise<SaleRecord> {
-  const data = await apiRequest<{ sale: SaleRecord }>('/api/sales', {
+): Promise<CreateSaleResponse> {
+  return apiRequest<CreateSaleResponse>('/api/sales', {
     method: 'POST',
     body: payload,
   });
-  return data.sale;
 }
 
 export async function fetchRecentSales(

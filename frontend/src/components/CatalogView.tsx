@@ -7,6 +7,7 @@ import {
   updateProduct,
 } from '../api/products';
 import type {
+  Operator,
   Product,
   ProductCategory,
   ProductPayload,
@@ -24,6 +25,8 @@ import { ProductFormModal } from './ProductFormModal';
 interface CatalogViewProps {
   products: Product[];
   isLoading: boolean;
+  activeOperator: Operator | null;
+  onRequestOperatorPin: (reason?: string) => void;
   onProductsChanged: () => Promise<void>;
 }
 
@@ -49,6 +52,8 @@ function normalizeText(value: string): string {
 export function CatalogView({
   products,
   isLoading,
+  activeOperator,
+  onRequestOperatorPin,
   onProductsChanged,
 }: CatalogViewProps) {
   const [searchTerm, setSearchTerm] = useState('');
@@ -97,6 +102,16 @@ export function CatalogView({
   }, [products, searchTerm, categoryFilter, showInactive]);
 
   const startInlinePriceEdit = (product: Product) => {
+    if (!activeOperator) {
+      setFeedbackError(
+        'Ingrese su PIN de operador antes de modificar precios.'
+      );
+      onRequestOperatorPin(
+        'Active su PIN de operador para cambiar precios en el catálogo.'
+      );
+      return;
+    }
+
     setInlinePriceId(product.id);
     setInlineSalePrice(String(product.salePriceClp));
     setInlineCostPrice(String(product.costClp));
@@ -118,6 +133,16 @@ export function CatalogView({
       return;
     }
 
+    if (!activeOperator) {
+      setFeedbackError(
+        'Ingrese su PIN de operador antes de guardar el cambio de precio.'
+      );
+      onRequestOperatorPin(
+        'Active su PIN de operador para guardar cambios de precio.'
+      );
+      return;
+    }
+
     const nextSalePrice = parseDigitsToInt(inlineSalePrice);
     const nextCostPrice = parseDigitsToInt(inlineCostPrice) ?? 0;
 
@@ -135,11 +160,12 @@ export function CatalogView({
       const updated = await patchProductPrice(product.id, {
         salePriceClp: nextSalePrice,
         costClp: nextCostPrice,
+        operatorId: activeOperator.id,
       });
       await onProductsChanged();
       setInlinePriceId(null);
       setFeedbackSuccess(
-        `Precio actualizado: ${updated.name} ahora vale ${formatPriceWithUnit(
+        `Precio actualizado por ${activeOperator.name}: ${updated.name} ahora vale ${formatPriceWithUnit(
           updated.salePriceClp,
           updated.pricingMode
         )}.`
@@ -163,12 +189,32 @@ export function CatalogView({
     setFeedbackError(null);
     setFeedbackSuccess(null);
 
+    const payloadWithOperator: ProductPayload = {
+      ...payload,
+      operatorId: activeOperator?.id ?? null,
+    };
+
     if (editingId === null) {
-      const created = await createProduct(payload);
+      const created = await createProduct(payloadWithOperator);
       await onProductsChanged();
       setFeedbackSuccess(`Producto "${created.name}" agregado al catálogo.`);
     } else {
-      const updated = await updateProduct(editingId, payload);
+      const existing = products.find((p) => p.id === editingId);
+      const priceOrCostChanged =
+        existing !== undefined &&
+        (existing.salePriceClp !== payload.salePriceClp ||
+          existing.costClp !== payload.costClp);
+
+      if (priceOrCostChanged && !activeOperator) {
+        onRequestOperatorPin(
+          'Active su PIN de operador para cambiar el precio o costo de un producto.'
+        );
+        throw new Error(
+          'Debe ingresar su PIN de operador para modificar el precio o costo.'
+        );
+      }
+
+      const updated = await updateProduct(editingId, payloadWithOperator);
       await onProductsChanged();
       setFeedbackSuccess(`Producto "${updated.name}" actualizado correctamente.`);
     }
@@ -247,6 +293,25 @@ export function CatalogView({
           + Nuevo producto
         </button>
       </div>
+
+      {!activeOperator && (
+        <div className="operator-gate-banner" role="alert">
+          <span>
+            Ingrese su PIN de operador para habilitar cambios de precio o costo.
+          </span>
+          <button
+            type="button"
+            className="btn btn--primary btn--sm"
+            onClick={() =>
+              onRequestOperatorPin(
+                'Active su PIN de operador para modificar precios en el catálogo.'
+              )
+            }
+          >
+            Ingresar PIN
+          </button>
+        </div>
+      )}
 
       {feedbackSuccess && (
         <div className="alert alert--success" role="status">
@@ -447,6 +512,12 @@ export function CatalogView({
                             type="button"
                             className="btn btn--primary btn--sm"
                             onClick={() => startInlinePriceEdit(product)}
+                            disabled={!activeOperator}
+                            title={
+                              !activeOperator
+                                ? 'Ingrese su PIN de operador para cambiar precios'
+                                : undefined
+                            }
                           >
                             Precio
                           </button>
