@@ -1,16 +1,25 @@
 import type {
   FiadoEntryType,
+  MermaReason,
   PaymentMethod,
   PricingMode,
   ProductCategory,
+  PurchaseSourceType,
 } from '../types/domain';
 
 const MIN_CHILEAN_COIN_CLP = 10;
 const CHILEAN_ROUND_UP_THRESHOLD = 6;
 const GRAMS_PER_KILO = 1000;
+export const LOW_STOCK_UNIT_THRESHOLD = 5;
+export const LOW_STOCK_GRAMS_THRESHOLD = 2000;
 
 const integerFormatter = new Intl.NumberFormat('es-CL', {
   maximumFractionDigits: 0,
+});
+
+const kgFormatter = new Intl.NumberFormat('es-CL', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 3,
 });
 
 const chileanTimeFormatter = new Intl.DateTimeFormat('es-CL', {
@@ -58,6 +67,164 @@ export const FIADO_ENTRY_TYPE_LABELS: Record<FiadoEntryType, string> = {
   payment: 'Abono',
   adjustment: 'Ajuste',
 };
+
+export const PURCHASE_SOURCE_LABELS: Record<PurchaseSourceType, string> = {
+  feria: 'Feria',
+  wholesale: 'Mayorista',
+  panaderia: 'Panadería',
+};
+
+export const MERMA_REASON_LABELS: Record<MermaReason, string> = {
+  podrido: 'Podrido',
+  vencido: 'Vencido',
+  danado: 'Dañado',
+  otro: 'Otro',
+};
+
+export type StockHealthStatus = 'negative' | 'empty' | 'low' | 'ok';
+
+export function getStockStatus(
+  stockAmount: number,
+  mode: PricingMode
+): StockHealthStatus {
+  if (stockAmount < 0) {
+    return 'negative';
+  }
+  if (stockAmount === 0) {
+    return 'empty';
+  }
+  const threshold = isWeightedMode(mode)
+    ? LOW_STOCK_GRAMS_THRESHOLD
+    : LOW_STOCK_UNIT_THRESHOLD;
+  if (stockAmount <= threshold) {
+    return 'low';
+  }
+  return 'ok';
+}
+
+export function formatWeightSmart(grams: number): string {
+  const abs = Math.abs(grams);
+  const sign = grams < 0 ? '-' : '';
+  if (abs >= GRAMS_PER_KILO) {
+    return `${sign}${kgFormatter.format(abs / GRAMS_PER_KILO)} kg`;
+  }
+  return `${sign}${integerFormatter.format(abs)} g`;
+}
+
+export function formatStockAmount(
+  stockAmount: number,
+  mode: PricingMode
+): string {
+  if (isWeightedMode(mode)) {
+    return formatWeightSmart(stockAmount);
+  }
+  const abs = Math.abs(stockAmount);
+  const sign = stockAmount < 0 ? '-' : '';
+  if (mode === 'bundle') {
+    return abs === 1
+      ? `${sign}1 atado`
+      : `${sign}${integerFormatter.format(abs)} atados`;
+  }
+  return abs === 1
+    ? `${sign}1 unid.`
+    : `${sign}${integerFormatter.format(abs)} unid.`;
+}
+
+export function formatSignedStockDelta(
+  deltaAmount: number,
+  mode: PricingMode
+): string {
+  if (deltaAmount > 0) {
+    return `+${formatStockAmount(deltaAmount, mode)}`;
+  }
+  return formatStockAmount(deltaAmount, mode);
+}
+
+/**
+ * Parses a kg (decimal with comma or dot, up to 3 decimals) or g (integer) string into exact integer grams.
+ */
+export function parseWeightInputToGrams(
+  raw: string,
+  unit: 'kg' | 'g',
+  { allowZero = false } = {}
+): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return null;
+  }
+
+  if (unit === 'g') {
+    if (!/^\d+$/.test(trimmed)) {
+      return null;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isSafeInteger(parsed)) {
+      return null;
+    }
+    if (!allowZero && parsed <= 0) {
+      return null;
+    }
+    return parsed;
+  }
+
+  if (!/^\d+(?:[.,]\d{1,3})?$/.test(trimmed)) {
+    return null;
+  }
+  const normalized = trimmed.replace(',', '.');
+  const kgValue = Number(normalized);
+  if (!Number.isFinite(kgValue)) {
+    return null;
+  }
+  const grams = Math.round(kgValue * GRAMS_PER_KILO);
+  if (!Number.isSafeInteger(grams)) {
+    return null;
+  }
+  if (!allowZero && grams <= 0) {
+    return null;
+  }
+  return grams;
+}
+
+export function calculateComputedUnitCostClp(
+  mode: PricingMode,
+  amount: number,
+  totalCostClp: number
+): number | null {
+  if (
+    !Number.isInteger(amount) ||
+    amount <= 0 ||
+    !Number.isInteger(totalCostClp) ||
+    totalCostClp <= 0
+  ) {
+    return null;
+  }
+
+  const computed = isWeightedMode(mode)
+    ? Math.round((totalCostClp * GRAMS_PER_KILO) / amount)
+    : Math.round(totalCostClp / amount);
+
+  return Number.isSafeInteger(computed) ? computed : null;
+}
+
+export function calculateMermaLossClp(
+  mode: PricingMode,
+  amount: number,
+  unitCostClp: number
+): number {
+  if (
+    !Number.isInteger(amount) ||
+    amount <= 0 ||
+    !Number.isInteger(unitCostClp) ||
+    unitCostClp <= 0
+  ) {
+    return 0;
+  }
+
+  if (isWeightedMode(mode)) {
+    return Math.round((amount * unitCostClp) / GRAMS_PER_KILO);
+  }
+  return amount * unitCostClp;
+}
 
 export function isWeightedMode(mode: PricingMode): boolean {
   return mode === 'weight_g' || mode === 'pan';

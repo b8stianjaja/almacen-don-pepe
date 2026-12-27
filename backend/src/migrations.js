@@ -121,6 +121,104 @@ const MIGRATIONS = [
         ADD COLUMN updated_by_operator_id INTEGER REFERENCES operators(id) ON DELETE RESTRICT;
     `,
   },
+  {
+    version: 3,
+    name: '003_inventory_purchases_and_merma',
+    sql: `
+      ALTER TABLE products
+        ADD COLUMN stock_amount INTEGER NOT NULL DEFAULT 0;
+
+      CREATE TABLE IF NOT EXISTS purchases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        product_name_snapshot TEXT NOT NULL CHECK (length(trim(product_name_snapshot)) > 0),
+        pricing_mode TEXT NOT NULL CHECK (pricing_mode IN ('unit', 'weight_g', 'bundle', 'pan')),
+        source_type TEXT NOT NULL CHECK (source_type IN ('wholesale', 'feria', 'panaderia')),
+        supplier_name TEXT,
+        quantity INTEGER CHECK (quantity IS NULL OR quantity > 0),
+        grams INTEGER CHECK (grams IS NULL OR grams > 0),
+        total_cost_clp INTEGER NOT NULL CHECK (total_cost_clp > 0),
+        computed_unit_cost_clp INTEGER NOT NULL CHECK (computed_unit_cost_clp >= 0),
+        cost_updated INTEGER NOT NULL DEFAULT 0 CHECK (cost_updated IN (0, 1)),
+        operator_id INTEGER NOT NULL REFERENCES operators(id) ON DELETE RESTRICT,
+        note TEXT,
+        purchased_at TEXT NOT NULL,
+        CHECK (
+          (pricing_mode IN ('unit', 'bundle') AND quantity IS NOT NULL AND grams IS NULL)
+          OR
+          (pricing_mode IN ('weight_g', 'pan') AND grams IS NOT NULL AND quantity IS NULL)
+        )
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_purchases_purchased_at
+        ON purchases (purchased_at DESC, id DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_purchases_product_purchased_at
+        ON purchases (product_id, purchased_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_purchases_source_purchased_at
+        ON purchases (source_type, purchased_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_purchases_operator_id
+        ON purchases (operator_id);
+
+      CREATE TABLE IF NOT EXISTS merma_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        product_name_snapshot TEXT NOT NULL CHECK (length(trim(product_name_snapshot)) > 0),
+        pricing_mode TEXT NOT NULL CHECK (pricing_mode IN ('unit', 'weight_g', 'bundle', 'pan')),
+        quantity INTEGER CHECK (quantity IS NULL OR quantity > 0),
+        grams INTEGER CHECK (grams IS NULL OR grams > 0),
+        unit_cost_clp INTEGER NOT NULL CHECK (unit_cost_clp >= 0),
+        total_cost_clp INTEGER NOT NULL CHECK (total_cost_clp >= 0),
+        reason TEXT NOT NULL CHECK (reason IN ('podrido', 'vencido', 'danado', 'otro')),
+        note TEXT,
+        operator_id INTEGER NOT NULL REFERENCES operators(id) ON DELETE RESTRICT,
+        logged_at TEXT NOT NULL,
+        CHECK (
+          (pricing_mode IN ('unit', 'bundle') AND quantity IS NOT NULL AND grams IS NULL)
+          OR
+          (pricing_mode IN ('weight_g', 'pan') AND grams IS NOT NULL AND quantity IS NULL)
+        ),
+        CHECK (
+          reason != 'otro' OR (note IS NOT NULL AND length(trim(note)) > 0)
+        )
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_merma_log_logged_at
+        ON merma_log (logged_at DESC, id DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_merma_log_product_logged_at
+        ON merma_log (product_id, logged_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_merma_log_reason
+        ON merma_log (reason);
+
+      CREATE INDEX IF NOT EXISTS idx_merma_log_operator_id
+        ON merma_log (operator_id);
+
+      CREATE TABLE IF NOT EXISTS stock_adjustments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        pricing_mode TEXT NOT NULL CHECK (pricing_mode IN ('unit', 'weight_g', 'bundle', 'pan')),
+        previous_stock_amount INTEGER NOT NULL,
+        delta_amount INTEGER NOT NULL CHECK (delta_amount != 0),
+        new_stock_amount INTEGER NOT NULL,
+        reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+        operator_id INTEGER NOT NULL REFERENCES operators(id) ON DELETE RESTRICT,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_stock_adjustments_product_created
+        ON stock_adjustments (product_id, created_at DESC, id DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_stock_adjustments_created
+        ON stock_adjustments (created_at DESC, id DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_stock_adjustments_operator_id
+        ON stock_adjustments (operator_id);
+    `,
+  },
 ];
 
 /**

@@ -23,6 +23,19 @@ export const FIADO_ENTRY_TYPES = Object.freeze([
   'adjustment',
 ]);
 
+export const PURCHASE_SOURCE_TYPES = Object.freeze([
+  'wholesale',
+  'feria',
+  'panaderia',
+]);
+
+export const MERMA_REASONS = Object.freeze([
+  'podrido',
+  'vencido',
+  'danado',
+  'otro',
+]);
+
 export const STORE_TIME_ZONE = 'America/Santiago';
 
 const MAX_PRODUCT_NAME_LENGTH = 120;
@@ -30,10 +43,15 @@ const MAX_CUSTOMER_NAME_LENGTH = 120;
 const MAX_CUSTOMER_NOTE_LENGTH = 200;
 const MAX_CUSTOMER_PHONE_LENGTH = 40;
 const MAX_LEDGER_NOTE_LENGTH = 240;
+const MAX_SUPPLIER_NAME_LENGTH = 120;
+const MAX_INVENTORY_NOTE_LENGTH = 240;
+const MAX_ADJUSTMENT_REASON_LENGTH = 200;
 const MAX_BARCODE_LENGTH = 64;
 const MAX_CLP_AMOUNT = 100_000_000;
 const MAX_GRAMS = 500_000;
 const MAX_QUANTITY = 10_000;
+export const MAX_BULK_GRAMS = 5_000_000;
+export const MAX_BULK_QUANTITY = 100_000;
 const MIN_CHILEAN_COIN_CLP = 10;
 const CHILEAN_ROUND_UP_THRESHOLD = 6;
 const GRAMS_PER_KILO = 1000;
@@ -136,6 +154,60 @@ export function calculateWeightedCostClp(grams, costPerKgClp) {
     return 0;
   }
   return Math.round((grams * costPerKgClp) / GRAMS_PER_KILO);
+}
+
+/**
+ * Calculates integer unit or per-kg purchase cost (CLP) from bulk total cost and quantity or grams.
+ * @param {{ pricingMode: string, quantity: number | null, grams: number | null, totalCostClp: number }} params
+ * @returns {number}
+ */
+export function calculateComputedUnitCostClp({
+  pricingMode,
+  quantity,
+  grams,
+  totalCostClp,
+}) {
+  if (!Number.isInteger(totalCostClp) || totalCostClp <= 0) {
+    throw new HttpError(
+      400,
+      'El costo total pagado (CLP) debe ser un entero positivo.'
+    );
+  }
+
+  let computed;
+  if (isWeightedPricingMode(pricingMode)) {
+    if (!Number.isInteger(grams) || grams <= 0) {
+      throw new HttpError(
+        400,
+        'Los gramos comprados deben ser un entero positivo.'
+      );
+    }
+    computed = Math.round((totalCostClp * GRAMS_PER_KILO) / grams);
+  } else {
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      throw new HttpError(
+        400,
+        'La cantidad comprada debe ser un entero positivo.'
+      );
+    }
+    computed = Math.round(totalCostClp / quantity);
+  }
+
+  if (computed < 1) {
+    throw new HttpError(
+      400,
+      'El total pagado es demasiado bajo para la cantidad ingresada (el costo unitario resulta menor a $1).'
+    );
+  }
+
+  if (computed > MAX_CLP_AMOUNT) {
+    throw new HttpError(
+      400,
+      'El costo unitario calculado supera el máximo permitido.'
+    );
+  }
+
+  return computed;
 }
 
 export function normalizeBarcode(rawBarcode) {
@@ -525,6 +597,198 @@ export function validateSalePayload(body) {
     quantity,
     grams,
     requestedClp,
+  };
+}
+
+export function validatePurchasePayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  const productId = parseStrictInteger(body.productId, 'El producto', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  if (
+    typeof body.sourceType !== 'string' ||
+    !PURCHASE_SOURCE_TYPES.includes(body.sourceType)
+  ) {
+    throw new HttpError(
+      400,
+      'El origen de la compra no es válido. Use mayorista, feria o panadería.'
+    );
+  }
+
+  const supplierName = normalizeOptionalText(
+    body.supplierName,
+    'El proveedor o puesto',
+    MAX_SUPPLIER_NAME_LENGTH
+  );
+
+  const note = normalizeOptionalText(
+    body.note,
+    'La nota de compra',
+    MAX_INVENTORY_NOTE_LENGTH
+  );
+
+  const totalCostClp = parseStrictInteger(
+    body.totalCostClp,
+    'El costo total pagado (CLP)',
+    { min: 1, max: MAX_CLP_AMOUNT }
+  );
+
+  const hasQuantity = body.quantity !== undefined && body.quantity !== null;
+  const hasGrams = body.grams !== undefined && body.grams !== null;
+
+  if (Number(hasQuantity) + Number(hasGrams) !== 1) {
+    throw new HttpError(
+      400,
+      'Debe indicar exactamente una medida: cantidad (unidades/atados) o peso en gramos.'
+    );
+  }
+
+  const quantity = hasQuantity
+    ? parseStrictInteger(body.quantity, 'La cantidad comprada', {
+        min: 1,
+        max: MAX_BULK_QUANTITY,
+      })
+    : null;
+
+  const grams = hasGrams
+    ? parseStrictInteger(body.grams, 'El peso comprado en gramos', {
+        min: 1,
+        max: MAX_BULK_GRAMS,
+      })
+    : null;
+
+  if (
+    body.updateProductCost !== undefined &&
+    typeof body.updateProductCost !== 'boolean'
+  ) {
+    throw new HttpError(
+      400,
+      'El campo "updateProductCost" debe ser verdadero o falso.'
+    );
+  }
+
+  return {
+    operatorId,
+    productId,
+    sourceType: body.sourceType,
+    supplierName,
+    quantity,
+    grams,
+    totalCostClp,
+    updateProductCost: body.updateProductCost === true,
+    note,
+  };
+}
+
+export function validateMermaPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  const productId = parseStrictInteger(body.productId, 'El producto', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  if (
+    typeof body.reason !== 'string' ||
+    !MERMA_REASONS.includes(body.reason)
+  ) {
+    throw new HttpError(
+      400,
+      'El motivo de merma no es válido. Use podrido, vencido, dañado u otro.'
+    );
+  }
+
+  const note = normalizeOptionalText(
+    body.note,
+    'La nota de merma',
+    MAX_INVENTORY_NOTE_LENGTH
+  );
+
+  if (body.reason === 'otro' && note === null) {
+    throw new HttpError(
+      400,
+      'Debe detallar una nota breve cuando el motivo de merma es "Otro".'
+    );
+  }
+
+  const hasQuantity = body.quantity !== undefined && body.quantity !== null;
+  const hasGrams = body.grams !== undefined && body.grams !== null;
+
+  if (Number(hasQuantity) + Number(hasGrams) !== 1) {
+    throw new HttpError(
+      400,
+      'Debe indicar exactamente una medida: cantidad (unidades/atados) o peso en gramos.'
+    );
+  }
+
+  const quantity = hasQuantity
+    ? parseStrictInteger(body.quantity, 'La cantidad de merma', {
+        min: 1,
+        max: MAX_BULK_QUANTITY,
+      })
+    : null;
+
+  const grams = hasGrams
+    ? parseStrictInteger(body.grams, 'El peso de merma en gramos', {
+        min: 1,
+        max: MAX_BULK_GRAMS,
+      })
+    : null;
+
+  return {
+    operatorId,
+    productId,
+    quantity,
+    grams,
+    reason: body.reason,
+    note,
+  };
+}
+
+export function validateStockAdjustmentPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  const productId = parseStrictInteger(body.productId, 'El producto', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  const newStockAmount = parseStrictInteger(
+    body.newStockAmount,
+    'El nuevo stock contado',
+    { min: 0, max: MAX_BULK_GRAMS }
+  );
+
+  const reason = normalizeOptionalText(
+    body.reason,
+    'El motivo del ajuste',
+    MAX_ADJUSTMENT_REASON_LENGTH
+  );
+
+  if (reason === null) {
+    throw new HttpError(
+      400,
+      'Debe ingresar un motivo claro para el ajuste de stock.'
+    );
+  }
+
+  return {
+    operatorId,
+    productId,
+    newStockAmount,
+    reason,
   };
 }
 

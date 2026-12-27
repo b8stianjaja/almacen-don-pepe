@@ -214,6 +214,22 @@ export function recordQuickSale(
       );
 
     const newSaleId = Number(insertResult.lastInsertRowid);
+
+    // Always decrement stock inside the same transaction; never block a counter sale on 0 or negative stock.
+    const stockDecrement = weighted ? finalGrams : finalQuantity;
+    db.prepare(
+      `
+      UPDATE products
+      SET stock_amount = stock_amount - ?
+      WHERE id = ?
+      `
+    ).run(stockDecrement, Number(product.id));
+
+    const updatedStockRow = db
+      .prepare('SELECT stock_amount FROM products WHERE id = ?')
+      .get(Number(product.id));
+    const productStockAmount = Number(updatedStockRow?.stock_amount ?? 0);
+
     let fiadoEntry = null;
     let updatedCustomer = null;
 
@@ -302,6 +318,7 @@ export function recordQuickSale(
       sale: mapSaleRow(insertedRow),
       fiadoEntry,
       customer: updatedCustomer,
+      productStockAmount,
     };
   });
 }

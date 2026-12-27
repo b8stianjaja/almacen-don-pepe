@@ -11,6 +11,10 @@ export type PaymentMethod = 'cash' | 'fiado';
 
 export type FiadoEntryType = 'charge' | 'payment' | 'adjustment';
 
+export type PurchaseSourceType = 'wholesale' | 'feria' | 'panaderia';
+
+export type MermaReason = 'podrido' | 'vencido' | 'danado' | 'otro';
+
 export interface Operator {
   id: number;
   name: string;
@@ -26,6 +30,7 @@ export interface Product {
   pricingMode: PricingMode;
   salePriceClp: number;
   costClp: number;
+  stockAmount: number;
   quickAccess: boolean;
   active: boolean;
   updatedByOperatorId: number | null;
@@ -155,4 +160,97 @@ export interface CreateSaleResponse {
   sale: SaleRecord;
   fiadoEntry: FiadoLedgerEntry | null;
   customer: FiadoCustomer | null;
+  productStockAmount?: number;
+}
+
+export interface PurchaseRecord {
+  id: number;
+  productId: number;
+  productName: string;
+  productCategory: ProductCategory | null;
+  pricingMode: PricingMode;
+  sourceType: PurchaseSourceType;
+  supplierName: string | null;
+  quantity: number | null;
+  grams: number | null;
+  totalCostClp: number;
+  computedUnitCostClp: number;
+  costUpdated: boolean;
+  operatorId: number;
+  operatorName: string;
+  note: string | null;
+  purchasedAt: string;
+}
+
+export interface CreatePurchasePayload {
+  operatorId: number;
+  productId: number;
+  sourceType: PurchaseSourceType;
+  supplierName: string | null;
+  quantity?: number;
+  grams?: number;
+  totalCostClp: number;
+  updateProductCost: boolean;
+  note: string | null;
+}
+
+export interface CreatePurchaseResponse {
+  purchase: PurchaseRecord;
+  product: Product;
+}
+
+export interface MermaRecord {
+  id: number;
+  productId: number;
+  productName: string;
+  productCategory: ProductCategory | null;
+  pricingMode: PricingMode;
+  quantity: number | null;
+  grams: number | null;
+  unitCostClp: number;
+  totalCostClp: number;
+  reason: MermaReason;
+  note: string | null;
+  operatorId: number;
+  operatorName: string;
+  loggedAt: string;
+}
+
+export interface CreateMermaPayload {
+  operatorId: number;
+  productId: number;
+  quantity?: number;
+  grams?: number;
+  reason: MermaReason;
+  note: string | null;
+}
+
+export interface CreateMermaResponse {
+  merma: MermaRecord;
+  product: Product;
+}
+
+export interface StockAdjustmentRecord {
+  id: number;
+  productId: number;
+  pricingMode: PricingMode;
+  previousStockAmount: number;
+  deltaAmount: number;
+  newStockAmount: number;
+  reason: string;
+  operatorId: number;
+  operatorName: string;
+  createdAt: string;
+}
+
+export interface CreateStockAdjustmentPayload {
+  operatorId: number;
+  productId: number;
+  newStockAmount: number;
+  reason: string;
+}
+
+export interface CreateStockAdjustmentResponse {
+  adjustment: StockAdjustmentRecord;
+  product: Product;
 }

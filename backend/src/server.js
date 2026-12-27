@@ -21,6 +21,13 @@ import {
   verifyOperatorPin,
 } from './repositories/operators.js';
 import {
+  adjustProductStock,
+  listMerma,
+  listPurchases,
+  recordMerma,
+  recordPurchase,
+} from './repositories/inventory.js';
+import {
   createProduct,
   deleteProduct,
   getProductByBarcode,
@@ -44,10 +51,13 @@ import {
   normalizeBarcode,
   validateFiadoCustomerPayload,
   validateFiadoEntryPayload,
+  validateMermaPayload,
   validatePricePatchPayload,
   validateProductPayload,
+  validatePurchasePayload,
   validateSalePayload,
   validateStatusPatchPayload,
+  validateStockAdjustmentPayload,
   validateVerifyPinPayload,
 } from './utils/validation.js';
 
@@ -426,6 +436,110 @@ async function handleFiadoRoutes(req, res, parsedUrl) {
   throw new HttpError(404, 'Ruta no encontrada.');
 }
 
+async function handlePurchasesRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/purchases') {
+    if (req.method === 'GET') {
+      const rawLimit = parsedUrl.searchParams.get('limit');
+      let limit = undefined;
+      if (rawLimit !== null && rawLimit.trim() !== '') {
+        limit = parsePositiveIntParam(rawLimit.trim(), 'límite de compras');
+      }
+
+      const rawProductId = parsedUrl.searchParams.get('productId');
+      let productId = null;
+      if (rawProductId !== null && rawProductId.trim() !== '') {
+        productId = parsePositiveIntParam(
+          rawProductId.trim(),
+          'identificador de producto'
+        );
+      }
+
+      const sourceType = (parsedUrl.searchParams.get('sourceType') ?? '').trim();
+      const purchases = listPurchases(db, { limit, productId, sourceType });
+      sendJson(res, 200, { purchases });
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const input = validatePurchasePayload(body);
+      const result = recordPurchase(db, input);
+      sendJson(res, 201, result);
+      return;
+    }
+
+    sendMethodNotAllowed(res, ['GET', 'POST']);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleMermaRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/merma') {
+    if (req.method === 'GET') {
+      const rawLimit = parsedUrl.searchParams.get('limit');
+      let limit = undefined;
+      if (rawLimit !== null && rawLimit.trim() !== '') {
+        limit = parsePositiveIntParam(rawLimit.trim(), 'límite de mermas');
+      }
+
+      const rawProductId = parsedUrl.searchParams.get('productId');
+      let productId = null;
+      if (rawProductId !== null && rawProductId.trim() !== '') {
+        productId = parsePositiveIntParam(
+          rawProductId.trim(),
+          'identificador de producto'
+        );
+      }
+
+      const reason = (parsedUrl.searchParams.get('reason') ?? '').trim();
+      const entries = listMerma(db, { limit, productId, reason });
+      sendJson(res, 200, { entries });
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const input = validateMermaPayload(body);
+      const result = recordMerma(db, input);
+      sendJson(res, 201, result);
+      return;
+    }
+
+    sendMethodNotAllowed(res, ['GET', 'POST']);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleInventoryRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/inventory/adjust') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const input = validateStockAdjustmentPayload(body);
+    const result = adjustProductStock(db, input);
+    sendJson(res, 201, result);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
 async function routeRequest(req, res) {
   let parsedUrl;
   try {
@@ -459,6 +573,21 @@ async function routeRequest(req, res) {
 
   if (pathname === '/api/sales' || pathname.startsWith('/api/sales/')) {
     await handleSalesRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (pathname === '/api/purchases' || pathname.startsWith('/api/purchases/')) {
+    await handlePurchasesRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (pathname === '/api/merma' || pathname.startsWith('/api/merma/')) {
+    await handleMermaRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (pathname === '/api/inventory' || pathname.startsWith('/api/inventory/')) {
+    await handleInventoryRoutes(req, res, parsedUrl);
     return;
   }
 

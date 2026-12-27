@@ -1,6 +1,7 @@
 import { withImmediateTransaction } from '../db.js';
 import { HttpError } from '../utils/http.js';
 import {
+  isWeightedPricingMode,
   normalizeSearchText,
   PRODUCT_CATEGORIES,
 } from '../utils/validation.js';
@@ -15,6 +16,7 @@ function mapProductRow(row) {
     pricingMode: String(row.pricing_mode),
     salePriceClp: Number(row.sale_price_clp),
     costClp: Number(row.cost_clp),
+    stockAmount: Number(row.stock_amount ?? 0),
     quickAccess: Number(row.quick_access) === 1,
     active: Number(row.active) === 1,
     updatedByOperatorId:
@@ -68,6 +70,7 @@ export function listProducts(
         pricing_mode,
         sale_price_clp,
         cost_clp,
+        stock_amount,
         quick_access,
         active,
         updated_by_operator_id,
@@ -111,6 +114,7 @@ export function getProductById(db, id) {
         pricing_mode,
         sale_price_clp,
         cost_clp,
+        stock_amount,
         quick_access,
         active,
         updated_by_operator_id,
@@ -137,6 +141,7 @@ export function getProductByBarcode(db, barcode) {
         pricing_mode,
         sale_price_clp,
         cost_clp,
+        stock_amount,
         quick_access,
         active,
         updated_by_operator_id,
@@ -213,6 +218,19 @@ export function updateProduct(db, id, input) {
       const existing = getProductById(db, id);
       if (!existing) {
         throw new HttpError(404, 'Producto no encontrado.');
+      }
+
+      if (
+        isWeightedPricingMode(input.pricingMode) !==
+        isWeightedPricingMode(existing.pricingMode)
+      ) {
+        const hasHistory = productHasMovementHistory(db, id);
+        if (existing.stockAmount !== 0 || hasHistory) {
+          throw new HttpError(
+            409,
+            'No se puede cambiar entre venta por unidad y venta por peso cuando el producto ya tiene stock o movimientos registrados.'
+          );
+        }
       }
 
       const priceOrCostChanged =
@@ -325,6 +343,27 @@ export function updateProductStatus(db, id, { active }) {
   });
 }
 
+function productHasMovementHistory(db, productId) {
+  const row = db
+    .prepare(
+      `
+      SELECT
+        EXISTS(SELECT 1 FROM sales_log WHERE product_id = ?) AS has_sales,
+        EXISTS(SELECT 1 FROM purchases WHERE product_id = ?) AS has_purchases,
+        EXISTS(SELECT 1 FROM merma_log WHERE product_id = ?) AS has_merma,
+        EXISTS(SELECT 1 FROM stock_adjustments WHERE product_id = ?) AS has_adjustments
+      `
+    )
+    .get(productId, productId, productId, productId);
+
+  return (
+    Number(row?.has_sales ?? 0) === 1 ||
+    Number(row?.has_purchases ?? 0) === 1 ||
+    Number(row?.has_merma ?? 0) === 1 ||
+    Number(row?.has_adjustments ?? 0) === 1
+  );
+}
+
 export function deleteProduct(db, id) {
   return withImmediateTransaction(db, () => {
     const existing = getProductById(db, id);
@@ -332,14 +371,10 @@ export function deleteProduct(db, id) {
       throw new HttpError(404, 'Producto no encontrado.');
     }
 
-    const salesCountRow = db
-      .prepare('SELECT COUNT(*) AS count FROM sales_log WHERE product_id = ?')
-      .get(id);
-
-    if (Number(salesCountRow?.count ?? 0) > 0) {
+    if (productHasMovementHistory(db, id)) {
       throw new HttpError(
         409,
-        'Este producto ya tiene ventas registradas; desactívelo en lugar de eliminarlo para conservar el historial.'
+        'Este producto ya tiene historial de ventas o inventario; desactívelo en lugar de eliminarlo para conservar el historial.'
       );
     }
 

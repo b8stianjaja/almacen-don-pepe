@@ -7,6 +7,7 @@ import { fetchRecentSales } from './api/sales';
 import { CatalogView } from './components/CatalogView';
 import { CounterView } from './components/CounterView';
 import { FiadoView } from './components/FiadoView';
+import { InventoryView } from './components/InventoryView';
 import { OperatorPinModal } from './components/OperatorPinModal';
 import type {
   FiadoCustomer,
@@ -15,7 +16,7 @@ import type {
   RecentSalesResponse,
 } from './types/domain';
 
-type ActiveTab = 'counter' | 'fiado' | 'catalog';
+type ActiveTab = 'counter' | 'inventory' | 'fiado' | 'catalog';
 
 type ConnectionState =
   | { status: 'loading' }
@@ -198,7 +199,9 @@ export function App() {
         <div className="topbar-inner">
           <div className="brand">
             <h1 className="brand-title">Almacén Don Pepe</h1>
-            <span className="brand-subtitle">Mostrador, fiado y catálogo local</span>
+            <span className="brand-subtitle">
+              Mostrador, inventario, fiado y catálogo
+            </span>
           </div>
 
           <nav className="nav-tabs" aria-label="Navegación principal">
@@ -210,6 +213,15 @@ export function App() {
               onClick={() => setActiveTab('counter')}
             >
               Mostrador rápido
+            </button>
+            <button
+              type="button"
+              className={`nav-tab ${
+                activeTab === 'inventory' ? 'nav-tab--active' : ''
+              }`}
+              onClick={() => setActiveTab('inventory')}
+            >
+              Inventario y compras
             </button>
             <button
               type="button"
@@ -319,11 +331,20 @@ export function App() {
                 await Promise.all([
                   refreshRecentSales(),
                   refreshFiadoCustomers(),
+                  refreshProducts(),
                 ]);
               } else {
-                await refreshRecentSales();
+                await Promise.all([refreshRecentSales(), refreshProducts()]);
               }
             }}
+          />
+        ) : activeTab === 'inventory' ? (
+          <InventoryView
+            products={products}
+            isLoadingProducts={isLoadingData}
+            activeOperator={activeOperator}
+            onRequestOperatorPin={handleRequestOperatorPin}
+            onProductsChanged={refreshProducts}
           />
         ) : activeTab === 'fiado' ? (
           <FiadoView

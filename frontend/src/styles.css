@@ -1663,15 +1663,245 @@ body {
 
 .operator-tile:focus-visible,
 .neighbor-card:focus-visible,
-.neighbor-pick-tile:focus-visible {
+.neighbor-pick-tile:focus-visible,
+.subtab-btn:focus-visible,
+.reason-btn:focus-visible {
   outline: 3px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+/* Phase 4: Inventory, Purchases & Merma */
+.inventory-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.inventory-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.inventory-subtabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.subtab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 48px;
+  padding: 0.65rem 1.15rem;
+  border: 2px solid var(--border-strong);
+  border-radius: 12px;
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.subtab-btn:hover {
+  background-color: #e2e8f0;
+}
+
+.subtab-btn--active {
+  background-color: var(--accent-blue);
+  border-color: var(--accent-blue);
+  color: #ffffff;
+}
+
+.subtab-btn--active:hover {
+  background-color: #1e40af;
+}
+
+.subtab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 0.45rem;
+  border-radius: 999px;
+  background-color: var(--warning-bg);
+  color: #ffffff;
+  font-size: 0.82rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.inventory-form {
+  margin-top: 1.15rem;
+}
+
+.field-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.inline-unit-toggle {
+  display: inline-flex;
+  gap: 0.35rem;
+}
+
+.cost-preview-card {
+  padding: 1.05rem 1.2rem;
+  border-radius: 14px;
+  background-color: var(--accent-blue-soft);
+  border: 2px solid var(--accent-blue);
+  color: var(--accent-blue-text);
+}
+
+.cost-preview-card--warning {
+  background-color: var(--warning-soft);
+  border-color: var(--warning-border);
+  color: var(--warning-text);
+}
+
+.cost-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1rem;
+  align-items: start;
+}
+
+.cost-preview-label {
+  display: block;
+  font-size: 0.82rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-bottom: 0.2rem;
+}
+
+.cost-preview-main {
+  display: block;
+  font-size: 1.55rem;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.cost-preview-sub {
+  display: block;
+  font-size: 1.15rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.cost-preview-hint {
+  display: block;
+  margin-top: 0.25rem;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.cost-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 0.3rem;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+.cost-delta-pill--up {
+  background-color: var(--warning-soft);
+  color: var(--warning-text);
+  border: 1px solid var(--warning-border);
+}
+
+.cost-delta-pill--down {
+  background-color: var(--success-soft);
+  color: var(--success-text);
+  border: 1px solid var(--success-border);
+}
+
+.cost-delta-pill--same {
+  background-color: #ffffff;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+}
+
+.reason-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.reason-btn {
+  min-height: 48px;
+  padding: 0.55rem 0.85rem;
+  border: 2px solid var(--border-strong);
+  border-radius: 10px;
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.98rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.reason-btn:hover:not(:disabled) {
+  background-color: #e2e8f0;
+}
+
+.reason-btn--active {
+  background-color: var(--danger-bg);
+  border-color: var(--danger-bg);
+  color: #ffffff;
+}
+
+.merma-loss-value {
+  font-size: 1.35rem;
+  font-weight: 900;
+  color: var(--danger-text);
+}
+
+.inventory-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  padding-top: 0.25rem;
+}
+
+.kpi-card--danger {
+  background-color: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger-text);
+}
+
+.kpi-card--danger .kpi-label {
+  color: var(--danger-text);
+}
+
+.pill--danger {
+  background-color: var(--danger-soft);
+  color: var(--danger-text);
+}
+
+.stock-category-pills {
+  margin-bottom: 1rem;
 }
 
 /* Responsive */
 @media (max-width: 980px) {
   .counter-layout,
   .fiado-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .cost-preview-grid {
     grid-template-columns: 1fr;
   }
 }
