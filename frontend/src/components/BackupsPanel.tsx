@@ -107,7 +107,7 @@ export function BackupsPanel({
       <section className="panel">
         <div className="reports-section-header">
           <div>
-            <h3 className="panel-title">Respaldos locales de la base de datos</h3>
+            <h3 className="panel-heading">Respaldos locales de la base de datos</h3>
             <p className="panel-subtitle">
               Genera una copia completa e independiente en{' '}
               <code>data/backups/</code> sin cerrar el almacén (SQLite{' '}
@@ -118,7 +118,7 @@ export function BackupsPanel({
           <div className="reports-toolbar-actions">
             <button
               type="button"
-              className="btn btn--primary"
+              className="btn btn--success"
               onClick={() => void handleCreateBackup()}
               disabled={isCreating}
             >
@@ -154,9 +154,9 @@ export function BackupsPanel({
         )}
 
         {isLoading && backups.length === 0 ? (
-          <p className="muted">Cargando respaldos guardados…</p>
+          <p className="empty-inline">Cargando respaldos guardados…</p>
         ) : backups.length === 0 ? (
-          <p className="muted">
+          <p className="empty-inline">
             Aún no hay respaldos guardados en <code>data/backups/</code>. Presione
             &ldquo;Crear respaldo ahora&rdquo; para generar la primera copia.
           </p>
@@ -166,7 +166,7 @@ export function BackupsPanel({
               <thead>
                 <tr>
                   <th>Archivo de respaldo</th>
-                  <th className="numeric">Tamaño</th>
+                  <th className="col-num">Tamaño</th>
                   <th>Fecha y hora de creación</th>
                 </tr>
               </thead>
@@ -176,8 +176,10 @@ export function BackupsPanel({
                     <td>
                       <code>{item.filename}</code>
                     </td>
-                    <td className="numeric">{formatBytes(item.sizeBytes)}</td>
-                    <td>{formatChileShortDateTime(item.createdAt)}</td>
+                    <td className="col-num">{formatBytes(item.sizeBytes)}</td>
+                    <td className="ledger-date-cell">
+                      {formatChileShortDateTime(item.createdAt)}
+                    </td>
                   </tr>
                 ))}
               </tbody>

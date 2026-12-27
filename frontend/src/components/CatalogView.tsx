@@ -301,7 +301,7 @@ export function CatalogView({
           </span>
           <button
             type="button"
-            className="btn btn--primary btn--sm"
+            className="btn btn--warning btn--sm"
             onClick={() =>
               onRequestOperatorPin(
                 'Active su PIN de operador para modificar precios en el catálogo.'
@@ -314,12 +314,12 @@ export function CatalogView({
       )}
 
       {feedbackSuccess && (
-        <div className="alert alert--success" role="status">
+        <div className="alert alert--success alert--no-top" role="status">
           {feedbackSuccess}
         </div>
       )}
       {feedbackError && (
-        <div className="alert alert--error" role="alert">
+        <div className="alert alert--error alert--no-top" role="alert">
           {feedbackError}
         </div>
       )}

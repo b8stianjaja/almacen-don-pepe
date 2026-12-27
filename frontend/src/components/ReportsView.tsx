@@ -22,7 +22,7 @@ export function ReportsView({
       <section className="panel">
         <div className="inventory-header">
           <div>
-            <h2 className="panel-title">Caja y reportes</h2>
+            <h2 className="panel-heading">Caja y reportes</h2>
             <p className="panel-subtitle">
               Arqueo diario de efectivo, analítica del almacén y respaldos
               locales.

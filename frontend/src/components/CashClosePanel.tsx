@@ -254,7 +254,7 @@ export function CashClosePanel({
       <section className="panel">
         <div className="reports-section-header">
           <div>
-            <h3 className="panel-title">
+            <h3 className="panel-heading">
               Arqueo de caja del día
               {preview ? ` · ${formatBusinessDate(preview.businessDate)}` : ''}
             </h3>
@@ -292,11 +292,11 @@ export function CashClosePanel({
         )}
 
         {isLoading && !preview ? (
-          <p className="muted">Cargando movimientos del día…</p>
+          <p className="empty-inline">Cargando movimientos del día…</p>
         ) : preview ? (
           <>
             <div className="reports-kpi-grid">
-              <div className="kpi-card">
+              <div className="kpi-card kpi-card--success">
                 <span className="kpi-label">Ventas en efectivo hoy</span>
                 <strong className="kpi-value">
                   {formatClp(preview.cashSalesClp)}
@@ -307,7 +307,7 @@ export function CashClosePanel({
                 </span>
               </div>
 
-              <div className="kpi-card">
+              <div className="kpi-card kpi-card--brand">
                 <span className="kpi-label">Abonos de fiado hoy</span>
                 <strong className="kpi-value">
                   {formatClp(preview.fiadoPaymentsClp)}
@@ -393,7 +393,7 @@ export function CashClosePanel({
                       id="cash-close-opening"
                       type="text"
                       inputMode="numeric"
-                      className="text-input"
+                      className="input input--lg input--numeric"
                       placeholder="Ej: 20000"
                       value={openingCashInput}
                       onChange={(event) => {
@@ -421,7 +421,7 @@ export function CashClosePanel({
                       id="cash-close-counted"
                       type="text"
                       inputMode="numeric"
-                      className="text-input"
+                      className="input input--lg input--numeric"
                       placeholder="Ej: 145500"
                       value={countedCashInput}
                       onChange={(event) => {
@@ -446,7 +446,7 @@ export function CashClosePanel({
                   <input
                     id="cash-close-note"
                     type="text"
-                    className="text-input"
+                    className="input"
                     maxLength={240}
                     placeholder="Ej: Sin novedades, vuelto ok"
                     value={noteInput}
@@ -500,7 +500,7 @@ export function CashClosePanel({
                 <div className="inventory-form-actions">
                   <button
                     type="submit"
-                    className="btn btn--primary"
+                    className="btn btn--success btn--lg"
                     disabled={isSubmitting}
                   >
                     {isSubmitting
@@ -517,7 +517,7 @@ export function CashClosePanel({
       <section className="panel">
         <div className="reports-section-header">
           <div>
-            <h3 className="panel-title">Historial de cierres diarios</h3>
+            <h3 className="panel-heading">Historial de cierres diarios</h3>
             <p className="panel-subtitle">
               Últimos arqueos registrados, ordenados del más reciente al más
               antiguo.
@@ -526,21 +526,21 @@ export function CashClosePanel({
         </div>
 
         {history.length === 0 ? (
-          <p className="muted">Aún no hay arqueos de caja registrados.</p>
+          <p className="empty-inline">Aún no hay arqueos de caja registrados.</p>
         ) : (
           <div className="table-scroll">
             <table className="catalog-table">
               <thead>
                 <tr>
                   <th>Fecha</th>
-                  <th className="numeric">Caja inicial</th>
-                  <th className="numeric">Ventas efec.</th>
-                  <th className="numeric">Abonos fiado</th>
-                  <th className="numeric">Esperado</th>
-                  <th className="numeric">Contado</th>
-                  <th className="numeric">Diferencia</th>
-                  <th className="numeric">Fiado día</th>
-                  <th className="numeric">Merma día</th>
+                  <th className="col-num">Caja inicial</th>
+                  <th className="col-num">Ventas efec.</th>
+                  <th className="col-num">Abonos fiado</th>
+                  <th className="col-num">Esperado</th>
+                  <th className="col-num">Contado</th>
+                  <th className="col-num">Diferencia</th>
+                  <th className="col-num">Fiado día</th>
+                  <th className="col-num">Merma día</th>
                   <th>Operador</th>
                   <th>Nota</th>
                 </tr>
@@ -548,38 +548,42 @@ export function CashClosePanel({
               <tbody>
                 {history.map((item) => {
                   const diff = getDifferenceDescriptor(item.differenceClp);
+                  const diffPillTone =
+                    diff.tone === 'ok' ? 'success' : diff.tone;
                   return (
                     <tr key={item.id}>
                       <td>
-                        <strong>{formatBusinessDate(item.businessDate)}</strong>
-                        <div className="table-subtext">
+                        <strong className="tabular-nums">
+                          {formatBusinessDate(item.businessDate)}
+                        </strong>
+                        <div className="table-subtext tabular-nums">
                           {formatChileShortDateTime(item.closedAt)}
                         </div>
                       </td>
-                      <td className="numeric">
+                      <td className="col-num">
                         {formatClp(item.openingCashClp)}
                       </td>
-                      <td className="numeric">
+                      <td className="col-num">
                         {formatClp(item.cashSalesClp)}
                       </td>
-                      <td className="numeric">
+                      <td className="col-num">
                         {formatClp(item.fiadoPaymentsClp)}
                       </td>
-                      <td className="numeric">
+                      <td className="col-num">
                         <strong>{formatClp(item.expectedCashClp)}</strong>
                       </td>
-                      <td className="numeric">
+                      <td className="col-num">
                         <strong>{formatClp(item.countedCashClp)}</strong>
                       </td>
-                      <td className="numeric">
-                        <span className={`pill pill--${diff.tone}`}>
+                      <td className="col-num">
+                        <span className={`pill pill--${diffPillTone}`}>
                           {formatSignedClp(item.differenceClp)} ({diff.label})
                         </span>
                       </td>
-                      <td className="numeric">
+                      <td className="col-num">
                         {formatClp(item.fiadoChargesClp)}
                       </td>
-                      <td className="numeric">
+                      <td className="col-num">
                         {formatClp(item.mermaLossClp)}
                       </td>
                       <td>{item.operatorName}</td>

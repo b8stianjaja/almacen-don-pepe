@@ -838,7 +838,7 @@ export function InventoryView({
                 <div className="field">
                   <span className="field-label">Origen de compra</span>
                   <div
-                    className="segmented-control segmented-control--tight"
+                    className="segmented-control segmented-control--3 segmented-control--tight"
                     role="radiogroup"
                     aria-label="Origen de compra"
                   >
@@ -848,8 +848,8 @@ export function InventoryView({
                         type="button"
                         role="radio"
                         aria-checked={sourceType === option}
-                        className={`segment-btn ${
-                          sourceType === option ? 'segment-btn--active' : ''
+                        className={`segmented-btn ${
+                          sourceType === option ? 'segmented-btn--active' : ''
                         }`}
                         onClick={() => setSourceType(option)}
                         disabled={isSavingPurchase}
@@ -1617,7 +1617,11 @@ export function InventoryView({
               <span className="kpi-label">Sin stock (0)</span>
               <strong className="kpi-value">{stockSummary.emptyCount}</strong>
             </div>
-            <div className="kpi-card">
+            <div
+              className={`kpi-card ${
+                stockSummary.lowCount > 0 ? 'kpi-card--warning' : 'kpi-card--success'
+              }`}
+            >
               <span className="kpi-label">Stock bajo</span>
               <strong className="kpi-value">{stockSummary.lowCount}</strong>
             </div>

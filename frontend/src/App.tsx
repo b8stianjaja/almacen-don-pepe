@@ -199,10 +199,12 @@ export function App() {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand">
-            <h1 className="brand-title">Almacén Don Pepe</h1>
-            <span className="brand-subtitle">
-              Mostrador, inventario, fiado y catálogo
+            <span className="brand-mark" aria-hidden="true">
+              DP
             </span>
+            <div className="brand-text">
+              <h1 className="brand-title">Almacén Don Pepe</h1>
+            </div>
           </div>
 
           <nav className="nav-tabs" aria-label="Navegación principal">
@@ -218,11 +220,11 @@ export function App() {
             <button
               type="button"
               className={`nav-tab ${
-                activeTab === 'inventory' ? 'nav-tab--active' : ''
+                activeTab === 'catalog' ? 'nav-tab--active' : ''
               }`}
-              onClick={() => setActiveTab('inventory')}
+              onClick={() => setActiveTab('catalog')}
             >
-              Inventario y compras
+              Catálogo
             </button>
             <button
               type="button"
@@ -236,11 +238,11 @@ export function App() {
             <button
               type="button"
               className={`nav-tab ${
-                activeTab === 'catalog' ? 'nav-tab--active' : ''
+                activeTab === 'inventory' ? 'nav-tab--active' : ''
               }`}
-              onClick={() => setActiveTab('catalog')}
+              onClick={() => setActiveTab('inventory')}
             >
-              Catálogo y precios
+              Inventario
             </button>
             <button
               type="button"
@@ -254,11 +256,30 @@ export function App() {
           </nav>
 
           <div className="topbar-right">
+            <span
+              className={`connection-indicator connection-indicator--${connection.status}`}
+              aria-live="polite"
+              title={
+                connection.status === 'connected'
+                  ? `Base de datos local conectada (${connection.data.database.journalMode.toUpperCase()})`
+                  : connection.status === 'error'
+                    ? connection.detail
+                    : 'Verificando conexión local…'
+              }
+            >
+              <span className="connection-dot" aria-hidden="true" />
+              {connection.status === 'loading'
+                ? 'Conectando…'
+                : connection.status === 'connected'
+                  ? 'En línea'
+                  : 'Sin conexión'}
+            </span>
+
             <div className="operator-bar" aria-live="polite">
               {activeOperator ? (
                 <>
-                  <span className="operator-pill operator-pill--active">
-                    <span className="operator-pill-label">Operador:</span>
+                  <span className="operator-pill">
+                    <span>Operador:</span>
                     <strong>{activeOperator.name}</strong>
                   </span>
                   <button
@@ -266,7 +287,7 @@ export function App() {
                     className="btn btn--secondary btn--sm"
                     onClick={() => handleRequestOperatorPin()}
                   >
-                    Cambiar PIN
+                    Cambiar
                   </button>
                   <button
                     type="button"
@@ -284,22 +305,9 @@ export function App() {
                   onClick={() => handleRequestOperatorPin()}
                   disabled={connection.status !== 'connected'}
                 >
-                  Ingresar PIN de operador
+                  Ingresar PIN
                 </button>
               )}
-            </div>
-
-            <div className="topbar-status" aria-live="polite">
-              <span
-                className={`connection-pill connection-pill--${connection.status}`}
-              >
-                <span className="connection-dot" aria-hidden="true" />
-                {connection.status === 'loading'
-                  ? 'Verificando…'
-                  : connection.status === 'connected'
-                    ? `Conectado (${connection.data.database.journalMode.toUpperCase()})`
-                    : 'Sin conexión'}
-              </span>
             </div>
           </div>
         </div>

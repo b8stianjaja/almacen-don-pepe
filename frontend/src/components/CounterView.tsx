@@ -500,109 +500,152 @@ export function CounterView({
   };
 
   return (
-    <div className="counter-layout">
-      <div className="counter-main">
-        {/* Scan / Search Panel */}
-        <section className="panel" aria-label="Búsqueda y escáner">
-          <form
-            onSubmit={(event) => void handleSearchSubmit(event)}
-            className="search-form"
-          >
-            <label htmlFor="counter-search" className="panel-heading">
-              Escanear código de barras o buscar producto
-            </label>
-            <div className="search-row">
-              <input
-                ref={searchInputRef}
-                id="counter-search"
-                type="text"
-                className="input input--lg"
-                value={searchTerm}
-                onChange={(event) => {
-                  setSearchTerm(event.target.value);
-                  setLookupFeedback(null);
-                }}
-                placeholder="Escanee código USB o escriba nombre (ej: pan, limones, arroz)…"
-                autoComplete="off"
-                disabled={isLookingUpBarcode}
-              />
-              {searchTerm !== '' && (
-                <button
-                  type="button"
-                  className="btn btn--secondary"
-                  onClick={() => {
-                    setSearchTerm('');
+    <div className="counter-page">
+      {/* Sale Feedback Banners */}
+      {saleSuccess && (
+        <div
+          className="alert alert--success alert--no-top"
+          role="status"
+          aria-live="polite"
+        >
+          {saleSuccess}
+        </div>
+      )}
+      {saleError && (
+        <div className="alert alert--error alert--no-top" role="alert">
+          {saleError}
+        </div>
+      )}
+
+      {/* Main 2-Column Hero Layout (58% / 42%) */}
+      <div className="counter-layout">
+        {/* Left Column: Barcode/Search + Quick Access Grid */}
+        <div className="counter-left">
+          <section className="panel panel--compact" aria-label="Búsqueda y escáner">
+            <form
+              onSubmit={(event) => void handleSearchSubmit(event)}
+              className="search-form"
+            >
+              <label htmlFor="counter-search" className="panel-heading">
+                Escanear código de barras o buscar producto
+              </label>
+              <div className="search-row">
+                <input
+                  ref={searchInputRef}
+                  id="counter-search"
+                  type="text"
+                  className="input input--lg"
+                  value={searchTerm}
+                  onChange={(event) => {
+                    setSearchTerm(event.target.value);
                     setLookupFeedback(null);
-                    searchInputRef.current?.focus();
                   }}
+                  placeholder="Escanee código USB o escriba nombre (ej: pan, limones, arroz)…"
+                  autoComplete="off"
+                  disabled={isLookingUpBarcode}
+                />
+                {searchTerm !== '' && (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--lg"
+                    onClick={() => {
+                      setSearchTerm('');
+                      setLookupFeedback(null);
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    Limpiar
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="btn btn--primary btn--lg"
+                  disabled={isLookingUpBarcode || searchTerm.trim() === ''}
                 >
-                  Limpiar
+                  {isLookingUpBarcode ? 'Buscando…' : 'Buscar'}
                 </button>
-              )}
-              <button
-                type="submit"
-                className="btn btn--primary"
-                disabled={isLookingUpBarcode || searchTerm.trim() === ''}
+              </div>
+            </form>
+
+            {lookupFeedback && (
+              <div className="alert alert--warning" role="status">
+                {lookupFeedback}
+              </div>
+            )}
+
+            {searchTerm.trim() !== '' && (
+              <div
+                className="search-results"
+                role="region"
+                aria-label="Resultados de búsqueda"
               >
-                {isLookingUpBarcode ? 'Buscando…' : 'Buscar'}
-              </button>
-            </div>
-          </form>
-
-          {lookupFeedback && (
-            <div className="alert alert--warning" role="status">
-              {lookupFeedback}
-            </div>
-          )}
-
-          {searchTerm.trim() !== '' && (
-            <div className="search-results" role="region" aria-label="Resultados de búsqueda">
-              {filteredProducts.length === 0 ? (
-                <p className="empty-inline">
-                  Sin coincidencias en el catálogo activo. Presione Enter si escaneó un código.
-                </p>
-              ) : (
-                <ul className="result-list">
-                  {filteredProducts.map((product) => (
-                    <li key={product.id}>
-                      <button
-                        type="button"
-                        className={`result-item ${
-                          selectedProduct?.id === product.id
-                            ? 'result-item--selected'
-                            : ''
-                        }`}
-                        onClick={() => {
-                          selectProduct(product, true);
-                          setSearchTerm('');
-                        }}
-                      >
-                        <div className="result-item-main">
-                          <span className="result-item-name">{product.name}</span>
-                          <span className="result-item-meta">
-                            {CATEGORY_LABELS[product.category]} ·{' '}
-                            {PRICING_MODE_LABELS[product.pricingMode]}
-                            {product.barcode ? ` · Cód. ${product.barcode}` : ''}
+                {filteredProducts.length === 0 ? (
+                  <p className="empty-inline">
+                    Sin coincidencias en el catálogo activo. Presione Enter si
+                    escaneó un código.
+                  </p>
+                ) : (
+                  <ul className="result-list">
+                    {filteredProducts.map((product) => (
+                      <li key={product.id}>
+                        <button
+                          type="button"
+                          className={`result-item ${
+                            selectedProduct?.id === product.id
+                              ? 'result-item--selected'
+                              : ''
+                          }`}
+                          onClick={() => {
+                            selectProduct(product, true);
+                            setSearchTerm('');
+                          }}
+                        >
+                          <div className="result-item-main">
+                            <span className="result-item-name">
+                              {product.name}
+                            </span>
+                            <span className="result-item-meta">
+                              {CATEGORY_LABELS[product.category]} ·{' '}
+                              {PRICING_MODE_LABELS[product.pricingMode]}
+                              {product.barcode
+                                ? ` · Cód. ${product.barcode}`
+                                : ''}
+                            </span>
+                          </div>
+                          <span className="result-item-price">
+                            {formatPriceWithUnit(
+                              product.salePriceClp,
+                              product.pricingMode
+                            )}
                           </span>
-                        </div>
-                        <span className="result-item-price">
-                          {formatPriceWithUnit(
-                            product.salePriceClp,
-                            product.pricingMode
-                          )}
-                        </span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </section>
 
           {/* Quick-Tap Staples */}
-          {quickAccessProducts.length > 0 && (
-            <div className="quick-access-block">
-              <h2 className="section-label">Accesos rápidos</h2>
+          <section className="panel panel--compact" aria-label="Accesos rápidos">
+            <div className="quick-access-header">
+              <h2 className="panel-heading">Accesos rápidos</h2>
+              {quickAccessProducts.length > 0 && (
+                <span className="quick-access-count">
+                  {quickAccessProducts.length} productos
+                </span>
+              )}
+            </div>
+
+            {isLoadingData ? (
+              <p className="empty-inline">Cargando accesos rápidos…</p>
+            ) : quickAccessProducts.length === 0 ? (
+              <p className="empty-inline">
+                No hay productos marcados como acceso rápido. Puede activarlos
+                desde la pestaña <strong>Catálogo</strong>.
+              </p>
+            ) : (
               <div className="quick-grid">
                 {quickAccessProducts.map((product) => {
                   const isSelected = selectedProduct?.id === product.id;
@@ -615,7 +658,12 @@ export function CounterView({
                       }`}
                       onClick={() => selectProduct(product, true)}
                     >
-                      <span className="quick-tile-name">{product.name}</span>
+                      <div className="quick-tile-top">
+                        <span className="quick-tile-category">
+                          {CATEGORY_LABELS[product.category]}
+                        </span>
+                        <span className="quick-tile-name">{product.name}</span>
+                      </div>
                       <span className="quick-tile-price">
                         {formatPriceWithUnit(
                           product.salePriceClp,
@@ -626,535 +674,572 @@ export function CounterView({
                   );
                 })}
               </div>
-            </div>
-          )}
-        </section>
+            )}
+          </section>
+        </div>
 
-        {/* Sale Feedback Banner */}
-        {saleSuccess && (
-          <div className="alert alert--success" role="status" aria-live="polite">
-            {saleSuccess}
-          </div>
-        )}
-        {saleError && (
-          <div className="alert alert--error" role="alert">
-            {saleError}
-          </div>
-        )}
-
-        {/* Active Item Calculator & 1-Click Sale */}
-        <section className="panel panel--accent" aria-label="Calculadora de venta rápida">
-          {!selectedProduct ? (
-            <div className="empty-calculator">
-              <p className="empty-calculator-title">
-                {isLoadingData
-                  ? 'Cargando productos del almacén…'
-                  : 'Seleccione un producto o escanee un código de barras'}
-              </p>
-              <p className="empty-calculator-subtitle">
-                Use los accesos rápidos de arriba o escanee directamente para calcular el precio y registrar la venta en un clic.
-              </p>
-            </div>
-          ) : (
-            <form
-              onSubmit={(event) => void handleRecordSale(event)}
-              className="calculator-form"
-            >
-              <div className="selected-header">
-                <div>
-                  <div className="selected-badges">
-                    <span className="pill pill--neutral">
-                      {CATEGORY_LABELS[selectedProduct.category]}
-                    </span>
-                    <span className="pill pill--neutral">
-                      {PRICING_MODE_LABELS[selectedProduct.pricingMode]}
-                    </span>
-                    {selectedProduct.barcode && (
-                      <span className="pill pill--mono">
-                        {selectedProduct.barcode}
-                      </span>
-                    )}
-                  </div>
-                  <h2 className="selected-name">{selectedProduct.name}</h2>
-                </div>
-                <div className="selected-unit-price">
-                  <span className="selected-unit-label">Precio vigente</span>
-                  <span className="selected-unit-value">
-                    {formatPriceWithUnit(
-                      selectedProduct.salePriceClp,
-                      selectedProduct.pricingMode
-                    )}
-                  </span>
-                </div>
-              </div>
-
-              {isWeightedMode(selectedProduct.pricingMode) ? (
-                <div className="weighted-controls">
-                  <div
-                    className="segmented-control"
-                    role="tablist"
-                    aria-label="Modo de cálculo por peso"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={weightMode === 'grams'}
-                      className={`segmented-btn ${
-                        weightMode === 'grams' ? 'segmented-btn--active' : ''
-                      }`}
-                      onClick={() => {
-                        setWeightMode('grams');
-                        window.setTimeout(() => {
-                          valueInputRef.current?.focus();
-                          valueInputRef.current?.select();
-                        }, 10);
-                      }}
-                    >
-                      Por gramos (pesa)
-                    </button>
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={weightMode === 'reverse_clp'}
-                      className={`segmented-btn ${
-                        weightMode === 'reverse_clp'
-                          ? 'segmented-btn--active'
-                          : ''
-                      }`}
-                      onClick={() => {
-                        setWeightMode('reverse_clp');
-                        window.setTimeout(() => {
-                          valueInputRef.current?.focus();
-                          valueInputRef.current?.select();
-                        }, 10);
-                      }}
-                    >
-                      Por monto ($)
-                    </button>
-                  </div>
-
-                  {weightMode === 'grams' ? (
-                    <div className="calc-input-block">
-                      <label htmlFor="grams-input" className="field-label">
-                        Peso en gramos (g)
-                      </label>
-                      <input
-                        ref={valueInputRef}
-                        id="grams-input"
-                        type="text"
-                        inputMode="numeric"
-                        className="input input--xl input--numeric"
-                        value={gramsInput}
-                        onChange={(event) =>
-                          setGramsInput(event.target.value.replace(/[^\d]/g, ''))
-                        }
-                        placeholder="Ej: 450"
-                        disabled={isSubmittingSale}
-                      />
-                      <div className="preset-row">
-                        {GRAM_PRESETS.map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            className="chip-btn"
-                            onClick={() => setGramsInput(String(preset))}
-                            disabled={isSubmittingSale}
-                          >
-                            {formatGrams(preset)}
-                          </button>
-                        ))}
-                      </div>
-                      <p className="field-hint">
-                        El total aplica redondeo chileno al $10 (1–5 hacia abajo, 6–9 hacia arriba).
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="calc-input-block">
-                      <label htmlFor="reverse-clp-input" className="field-label">
-                        Monto pedido por el cliente (CLP)
-                      </label>
-                      <input
-                        ref={valueInputRef}
-                        id="reverse-clp-input"
-                        type="text"
-                        inputMode="numeric"
-                        className="input input--xl input--numeric"
-                        value={reverseClpInput}
-                        onChange={(event) =>
-                          setReverseClpInput(
-                            event.target.value.replace(/[^\d]/g, '')
-                          )
-                        }
-                        placeholder="Ej: 1000"
-                        disabled={isSubmittingSale}
-                      />
-                      <div className="preset-row">
-                        {REVERSE_CLP_PRESETS.map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            className="chip-btn"
-                            onClick={() => setReverseClpInput(String(preset))}
-                            disabled={isSubmittingSale}
-                          >
-                            {formatClp(preset)}
-                          </button>
-                        ))}
-                      </div>
-                      {calculation.valid && calculation.computedGrams !== null && (
-                        <div className="scale-callout">
-                          <span className="scale-callout-label">
-                            Pesar en balanza:
-                          </span>
-                          <strong className="scale-callout-value">
-                            {formatGrams(calculation.computedGrams)}
-                          </strong>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="unit-controls">
-                  <label htmlFor="quantity-input" className="field-label">
-                    {selectedProduct.pricingMode === 'bundle'
-                      ? 'Cantidad de atados'
-                      : 'Cantidad de unidades'}
-                  </label>
-                  <div className="stepper-row">
-                    <button
-                      type="button"
-                      className="btn btn--secondary stepper-btn"
-                      onClick={() => adjustQuantity(-1)}
-                      disabled={isSubmittingSale}
-                      aria-label="Disminuir cantidad"
-                    >
-                      −
-                    </button>
-                    <input
-                      ref={valueInputRef}
-                      id="quantity-input"
-                      type="text"
-                      inputMode="numeric"
-                      className="input input--xl input--numeric stepper-input"
-                      value={quantityInput}
-                      onChange={(event) =>
-                        setQuantityInput(event.target.value.replace(/[^\d]/g, ''))
-                      }
-                      disabled={isSubmittingSale}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn--secondary stepper-btn"
-                      onClick={() => adjustQuantity(1)}
-                      disabled={isSubmittingSale}
-                      aria-label="Aumentar cantidad"
-                    >
-                      +
-                    </button>
-                  </div>
-                </div>
+        {/* Right Column: Sticky Balanza / Calculadora Panel */}
+        <aside className="counter-right" aria-label="Balanza y calculadora de venta">
+          <section className="panel calculator-panel">
+            <div className="calculator-panel-title">
+              <h2 className="panel-heading">Balanza / Calculadora</h2>
+              {selectedProduct && (
+                <span className="pill pill--neutral">
+                  {PRICING_MODE_LABELS[selectedProduct.pricingMode]}
+                </span>
               )}
+            </div>
 
-              {calculation.errorHint && (
-                <p className="inline-error" role="alert">
-                  {calculation.errorHint}
+            {!selectedProduct ? (
+              <div className="empty-calculator">
+                <p className="empty-calculator-title">
+                  {isLoadingData
+                    ? 'Cargando productos del almacén…'
+                    : 'Seleccione un producto o escanee un código'}
                 </p>
-              )}
-
-              {/* Payment Method */}
-              <div className="payment-block">
-                <span className="field-label">Medio de pago</span>
-                <div className="payment-toggle">
-                  <button
-                    type="button"
-                    className={`payment-btn ${
-                      paymentMethod === 'cash' ? 'payment-btn--active' : ''
-                    }`}
-                    onClick={() => {
-                      setPaymentMethod('cash');
-                      setSaleError(null);
-                    }}
-                    disabled={isSubmittingSale}
-                  >
-                    Efectivo
-                  </button>
-                  <button
-                    type="button"
-                    className={`payment-btn ${
-                      paymentMethod === 'fiado' ? 'payment-btn--active' : ''
-                    }`}
-                    onClick={() => {
-                      setPaymentMethod('fiado');
-                      setSaleError(null);
-                    }}
-                    disabled={isSubmittingSale}
-                  >
-                    Fiado
-                  </button>
-                </div>
-
-                {paymentMethod === 'fiado' && (
-                  <div className="fiado-selector-box">
-                    <div className="fiado-selector-header">
-                      <label
-                        htmlFor="counter-neighbor-filter"
-                        className="field-label"
-                      >
-                        Seleccione el vecino para anotar en libreta
-                      </label>
-                      {selectedNeighbor && (
-                        <span className="pill pill--info">
-                          Seleccionado: {selectedNeighbor.name}
+                <p className="empty-calculator-subtitle">
+                  Toque cualquier acceso rápido a la izquierda o escanee un
+                  código de barras para calcular el monto y registrar la venta.
+                </p>
+              </div>
+            ) : (
+              <form
+                onSubmit={(event) => void handleRecordSale(event)}
+                className="calculator-form"
+              >
+                <div className="selected-header">
+                  <div>
+                    <div className="selected-badges">
+                      <span className="pill pill--neutral">
+                        {CATEGORY_LABELS[selectedProduct.category]}
+                      </span>
+                      {selectedProduct.barcode && (
+                        <span className="pill pill--mono">
+                          {selectedProduct.barcode}
                         </span>
                       )}
                     </div>
+                    <h3 className="selected-name">{selectedProduct.name}</h3>
+                  </div>
+                  <div className="selected-unit-price">
+                    <span className="selected-unit-label">Precio vigente</span>
+                    <span className="selected-unit-value">
+                      {formatPriceWithUnit(
+                        selectedProduct.salePriceClp,
+                        selectedProduct.pricingMode
+                      )}
+                    </span>
+                  </div>
+                </div>
 
-                    {activeNeighbors.length === 0 ? (
-                      <div className="alert alert--warning alert--compact">
-                        No hay vecinos activos en la libreta. Agréguelos primero
-                        en la pestaña <strong>Fiado vecinos</strong>.
+                {/* High-Contrast Digital Scale Readout */}
+                <div
+                  className={`scale-display ${
+                    !isWeightedMode(selectedProduct.pricingMode)
+                      ? 'scale-display--single'
+                      : ''
+                  }`}
+                  aria-live="polite"
+                >
+                  <div className="scale-display-cell">
+                    <span className="scale-display-label">Total a cobrar</span>
+                    <strong className="scale-display-total">
+                      {calculation.valid ? formatClp(calculation.totalClp) : '—'}
+                    </strong>
+                  </div>
+
+                  {isWeightedMode(selectedProduct.pricingMode) && (
+                    <div className="scale-display-cell scale-display-cell--right">
+                      <span className="scale-display-label">
+                        {weightMode === 'reverse_clp'
+                          ? 'Pesar en balanza'
+                          : 'Peso ingresado'}
+                      </span>
+                      <strong className="scale-display-weight">
+                        {calculation.valid && calculation.computedGrams !== null
+                          ? formatGrams(calculation.computedGrams)
+                          : '—'}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+
+                {isWeightedMode(selectedProduct.pricingMode) ? (
+                  <div className="weighted-controls">
+                    <div
+                      className="segmented-control"
+                      role="tablist"
+                      aria-label="Modo de cálculo por peso"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={weightMode === 'grams'}
+                        className={`segmented-btn ${
+                          weightMode === 'grams' ? 'segmented-btn--active' : ''
+                        }`}
+                        onClick={() => {
+                          setWeightMode('grams');
+                          window.setTimeout(() => {
+                            valueInputRef.current?.focus();
+                            valueInputRef.current?.select();
+                          }, 10);
+                        }}
+                      >
+                        Por gramos (pesa)
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={weightMode === 'reverse_clp'}
+                        className={`segmented-btn ${
+                          weightMode === 'reverse_clp'
+                            ? 'segmented-btn--active'
+                            : ''
+                        }`}
+                        onClick={() => {
+                          setWeightMode('reverse_clp');
+                          window.setTimeout(() => {
+                            valueInputRef.current?.focus();
+                            valueInputRef.current?.select();
+                          }, 10);
+                        }}
+                      >
+                        Por monto ($)
+                      </button>
+                    </div>
+
+                    {weightMode === 'grams' ? (
+                      <div className="calc-input-block">
+                        <label htmlFor="grams-input" className="field-label">
+                          Peso en gramos (g)
+                        </label>
+                        <input
+                          ref={valueInputRef}
+                          id="grams-input"
+                          type="text"
+                          inputMode="numeric"
+                          className="input input--xl input--numeric"
+                          value={gramsInput}
+                          onChange={(event) =>
+                            setGramsInput(
+                              event.target.value.replace(/[^\d]/g, '')
+                            )
+                          }
+                          placeholder="Ej: 450"
+                          disabled={isSubmittingSale}
+                        />
+                        <div className="preset-row">
+                          {GRAM_PRESETS.map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              className={`chip-btn ${
+                                gramsInput === String(preset)
+                                  ? 'chip-btn--active'
+                                  : ''
+                              }`}
+                              onClick={() => setGramsInput(String(preset))}
+                              disabled={isSubmittingSale}
+                            >
+                              {formatGrams(preset)}
+                            </button>
+                          ))}
+                        </div>
+                        <p className="field-hint">
+                          Redondeo chileno al $10 (1–5 hacia abajo, 6–9 hacia
+                          arriba).
+                        </p>
                       </div>
                     ) : (
-                      <>
-                        {activeNeighbors.length > 5 && (
-                          <input
-                            id="counter-neighbor-filter"
-                            type="text"
-                            className="input"
-                            value={neighborFilter}
-                            onChange={(event) =>
-                              setNeighborFilter(event.target.value)
-                            }
-                            placeholder="Filtrar vecino por nombre o apodo…"
-                            disabled={isSubmittingSale}
-                          />
-                        )}
-
-                        {filteredNeighbors.length === 0 ? (
-                          <p className="empty-inline">
-                            Sin coincidencias para "{neighborFilter}".
-                          </p>
-                        ) : (
-                          <div
-                            className="neighbor-picker-grid"
-                            role="listbox"
-                            aria-label="Vecinos activos para fiado"
-                          >
-                            {filteredNeighbors.map((neighbor) => {
-                              const isChosen =
-                                selectedNeighbor?.id === neighbor.id;
-                              return (
-                                <button
-                                  key={neighbor.id}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={isChosen}
-                                  className={`neighbor-pick-tile ${
-                                    isChosen
-                                      ? 'neighbor-pick-tile--selected'
-                                      : ''
-                                  } ${
-                                    neighbor.overCreditLimit
-                                      ? 'neighbor-pick-tile--warn'
-                                      : ''
-                                  }`}
-                                  onClick={() => {
-                                    setSelectedCustomerId(neighbor.id);
-                                    setSaleError(null);
-                                  }}
-                                  disabled={isSubmittingSale}
-                                >
-                                  <span className="neighbor-pick-name">
-                                    {neighbor.name}
-                                  </span>
-                                  {neighbor.nicknameOrNote && (
-                                    <span className="neighbor-pick-note">
-                                      {neighbor.nicknameOrNote}
-                                    </span>
-                                  )}
-                                  <span className="neighbor-pick-balance">
-                                    {formatFiadoBalanceLabel(
-                                      neighbor.currentBalanceClp
-                                    )}
-                                    {neighbor.creditLimitClp !== null
-                                      ? ` · Tope ${formatClp(
-                                          neighbor.creditLimitClp
-                                        )}`
-                                      : ''}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    {exceedsSoftLimit &&
-                      selectedNeighbor &&
-                      selectedNeighbor.creditLimitClp !== null &&
-                      projectedFiadoBalanceClp !== null && (
-                        <div
-                          className="alert alert--warning alert--compact"
-                          role="alert"
+                      <div className="calc-input-block">
+                        <label
+                          htmlFor="reverse-clp-input"
+                          className="field-label"
                         >
-                          Atención: con esta venta,{' '}
-                          <strong>{selectedNeighbor.name}</strong> quedará con
-                          saldo de{' '}
-                          <strong>{formatClp(projectedFiadoBalanceClp)}</strong>{' '}
-                          (supera su tope referencial de{' '}
-                          {formatClp(selectedNeighbor.creditLimitClp)}). Al
-                          presionar Registrar, se pedirá confirmación.
+                          Monto pedido por el cliente (CLP)
+                        </label>
+                        <input
+                          ref={valueInputRef}
+                          id="reverse-clp-input"
+                          type="text"
+                          inputMode="numeric"
+                          className="input input--xl input--numeric"
+                          value={reverseClpInput}
+                          onChange={(event) =>
+                            setReverseClpInput(
+                              event.target.value.replace(/[^\d]/g, '')
+                            )
+                          }
+                          placeholder="Ej: 1000"
+                          disabled={isSubmittingSale}
+                        />
+                        <div className="preset-row">
+                          {REVERSE_CLP_PRESETS.map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              className={`chip-btn ${
+                                reverseClpInput === String(preset)
+                                  ? 'chip-btn--active'
+                                  : ''
+                              }`}
+                              onClick={() => setReverseClpInput(String(preset))}
+                              disabled={isSubmittingSale}
+                            >
+                              {formatClp(preset)}
+                            </button>
+                          ))}
                         </div>
-                      )}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="unit-controls">
+                    <label htmlFor="quantity-input" className="field-label">
+                      {selectedProduct.pricingMode === 'bundle'
+                        ? 'Cantidad de atados'
+                        : 'Cantidad de unidades'}
+                    </label>
+                    <div className="stepper-row">
+                      <button
+                        type="button"
+                        className="btn btn--secondary stepper-btn"
+                        onClick={() => adjustQuantity(-1)}
+                        disabled={isSubmittingSale}
+                        aria-label="Disminuir cantidad"
+                      >
+                        −
+                      </button>
+                      <input
+                        ref={valueInputRef}
+                        id="quantity-input"
+                        type="text"
+                        inputMode="numeric"
+                        className="input input--xl input--numeric stepper-input"
+                        value={quantityInput}
+                        onChange={(event) =>
+                          setQuantityInput(
+                            event.target.value.replace(/[^\d]/g, '')
+                          )
+                        }
+                        disabled={isSubmittingSale}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn--secondary stepper-btn"
+                        onClick={() => adjustQuantity(1)}
+                        disabled={isSubmittingSale}
+                        aria-label="Aumentar cantidad"
+                      >
+                        +
+                      </button>
+                    </div>
                   </div>
                 )}
-              </div>
 
-              {!activeOperator && (
-                <div className="operator-gate-banner" role="alert">
-                  <span>
-                    Ingrese su PIN de operador para habilitar el registro de
-                    ventas.
-                  </span>
+                {calculation.errorHint && (
+                  <p className="inline-error" role="alert">
+                    {calculation.errorHint}
+                  </p>
+                )}
+
+                {/* Payment Method */}
+                <div className="payment-block">
+                  <span className="field-label">Medio de pago</span>
+                  <div className="payment-toggle">
+                    <button
+                      type="button"
+                      className={`payment-btn ${
+                        paymentMethod === 'cash' ? 'payment-btn--active' : ''
+                      }`}
+                      onClick={() => {
+                        setPaymentMethod('cash');
+                        setSaleError(null);
+                      }}
+                      disabled={isSubmittingSale}
+                    >
+                      Efectivo
+                    </button>
+                    <button
+                      type="button"
+                      className={`payment-btn ${
+                        paymentMethod === 'fiado' ? 'payment-btn--active' : ''
+                      }`}
+                      onClick={() => {
+                        setPaymentMethod('fiado');
+                        setSaleError(null);
+                      }}
+                      disabled={isSubmittingSale}
+                    >
+                      Fiado
+                    </button>
+                  </div>
+
+                  {paymentMethod === 'fiado' && (
+                    <div className="fiado-selector-box">
+                      <div className="fiado-selector-header">
+                        <label
+                          htmlFor="counter-neighbor-filter"
+                          className="field-label"
+                        >
+                          Vecino para anotar en libreta
+                        </label>
+                        {selectedNeighbor && (
+                          <span className="pill pill--info">
+                            {selectedNeighbor.name}
+                          </span>
+                        )}
+                      </div>
+
+                      {activeNeighbors.length === 0 ? (
+                        <div className="alert alert--warning alert--compact">
+                          No hay vecinos activos en la libreta. Agréguelos
+                          primero en <strong>Fiado vecinos</strong>.
+                        </div>
+                      ) : (
+                        <>
+                          {activeNeighbors.length > 5 && (
+                            <input
+                              id="counter-neighbor-filter"
+                              type="text"
+                              className="input"
+                              value={neighborFilter}
+                              onChange={(event) =>
+                                setNeighborFilter(event.target.value)
+                              }
+                              placeholder="Filtrar vecino por nombre o apodo…"
+                              disabled={isSubmittingSale}
+                            />
+                          )}
+
+                          {filteredNeighbors.length === 0 ? (
+                            <p className="empty-inline">
+                              Sin coincidencias para "{neighborFilter}".
+                            </p>
+                          ) : (
+                            <div
+                              className="neighbor-picker-grid"
+                              role="listbox"
+                              aria-label="Vecinos activos para fiado"
+                            >
+                              {filteredNeighbors.map((neighbor) => {
+                                const isChosen =
+                                  selectedNeighbor?.id === neighbor.id;
+                                return (
+                                  <button
+                                    key={neighbor.id}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isChosen}
+                                    className={`neighbor-pick-tile ${
+                                      isChosen
+                                        ? 'neighbor-pick-tile--selected'
+                                        : ''
+                                    } ${
+                                      neighbor.overCreditLimit
+                                        ? 'neighbor-pick-tile--warn'
+                                        : ''
+                                    }`}
+                                    onClick={() => {
+                                      setSelectedCustomerId(neighbor.id);
+                                      setSaleError(null);
+                                    }}
+                                    disabled={isSubmittingSale}
+                                  >
+                                    <span className="neighbor-pick-name">
+                                      {neighbor.name}
+                                    </span>
+                                    {neighbor.nicknameOrNote && (
+                                      <span className="neighbor-pick-note">
+                                        {neighbor.nicknameOrNote}
+                                      </span>
+                                    )}
+                                    <span className="neighbor-pick-balance">
+                                      {formatFiadoBalanceLabel(
+                                        neighbor.currentBalanceClp
+                                      )}
+                                      {neighbor.creditLimitClp !== null
+                                        ? ` · Tope ${formatClp(
+                                            neighbor.creditLimitClp
+                                          )}`
+                                        : ''}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      {exceedsSoftLimit &&
+                        selectedNeighbor &&
+                        selectedNeighbor.creditLimitClp !== null &&
+                        projectedFiadoBalanceClp !== null && (
+                          <div
+                            className="alert alert--warning alert--compact"
+                            role="alert"
+                          >
+                            Atención: con esta venta,{' '}
+                            <strong>{selectedNeighbor.name}</strong> quedará con
+                            saldo de{' '}
+                            <strong>
+                              {formatClp(projectedFiadoBalanceClp)}
+                            </strong>{' '}
+                            (supera su tope referencial de{' '}
+                            {formatClp(selectedNeighbor.creditLimitClp)}). Al
+                            presionar Registrar, se pedirá confirmación.
+                          </div>
+                        )}
+                    </div>
+                  )}
+                </div>
+
+                {!activeOperator && (
+                  <div className="operator-gate-banner" role="alert">
+                    <span>
+                      Ingrese su PIN de operador para registrar ventas.
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn--warning btn--sm"
+                      onClick={() =>
+                        onRequestOperatorPin(
+                          'Active su PIN de operador para registrar ventas en el mostrador.'
+                        )
+                      }
+                    >
+                      Ingresar PIN
+                    </button>
+                  </div>
+                )}
+
+                {/* Full-Width Primary Action */}
+                <div className="checkout-bar">
                   <button
-                    type="button"
-                    className="btn btn--primary btn--sm"
-                    onClick={() =>
-                      onRequestOperatorPin(
-                        'Active su PIN de operador para registrar ventas en el mostrador.'
-                      )
+                    type="submit"
+                    className="btn btn--success btn--xl btn--block"
+                    disabled={
+                      isSubmittingSale ||
+                      !calculation.valid ||
+                      !activeOperator ||
+                      (paymentMethod === 'fiado' && !selectedNeighbor)
                     }
                   >
-                    Ingresar PIN
+                    {isSubmittingSale
+                      ? 'Registrando venta…'
+                      : !activeOperator
+                        ? 'Ingrese PIN para vender'
+                        : calculation.valid
+                          ? paymentMethod === 'fiado'
+                            ? `Anotar fiado (${formatClp(calculation.totalClp)})`
+                            : `Registrar venta (${formatClp(calculation.totalClp)})`
+                          : 'Registrar venta'}
                   </button>
                 </div>
-              )}
-
-              {/* Big Total + 1-Click Submit */}
-              <div className="checkout-bar">
-                <div className="total-display">
-                  <span className="total-label">Total a cobrar</span>
-                  <strong className="total-amount">
-                    {calculation.valid ? formatClp(calculation.totalClp) : '—'}
-                  </strong>
-                </div>
-
-                <button
-                  type="submit"
-                  className="btn btn--success btn--xl"
-                  disabled={
-                    isSubmittingSale ||
-                    !calculation.valid ||
-                    !activeOperator ||
-                    (paymentMethod === 'fiado' && !selectedNeighbor)
-                  }
-                >
-                  {isSubmittingSale
-                    ? 'Registrando venta…'
-                    : !activeOperator
-                      ? 'Ingrese PIN para vender'
-                      : calculation.valid
-                        ? paymentMethod === 'fiado'
-                          ? `Anotar fiado (${formatClp(calculation.totalClp)})`
-                          : `Registrar venta (${formatClp(calculation.totalClp)})`
-                        : 'Registrar venta'}
-                </button>
-              </div>
-            </form>
-          )}
-        </section>
+              </form>
+            )}
+          </section>
+        </aside>
       </div>
 
-      {/* Right Column: Today's Summary & Recent Sales (Chile local day) */}
-      <aside className="counter-sidebar" aria-label="Resumen de ventas de hoy">
-        <section className="panel">
-          <div className="sidebar-header">
-            <h2 className="panel-heading">Hoy en mostrador</h2>
+      {/* Bottom Strip: Today's Summary & Recent Sales */}
+      <section
+        className="panel counter-bottom-strip"
+        aria-label="Resumen y últimas ventas de hoy"
+      >
+        <div className="today-strip-header">
+          <div className="today-strip-title">
+            <h2 className="panel-heading">Últimas ventas de hoy</h2>
             {recentSales && (
-              <span className="pill pill--neutral">
+              <span className="pill pill--neutral tabular-nums">
                 {recentSales.businessDate}
               </span>
             )}
           </div>
 
-          <div className="today-summary">
-            <div className="today-stat">
-              <span className="today-stat-label">Total hoy</span>
-              <strong className="today-stat-value">
-                {formatClp(recentSales?.today.totalClp ?? 0)}
-              </strong>
-            </div>
-            <div className="today-stat">
-              <span className="today-stat-label">Ventas</span>
-              <strong className="today-stat-value">
-                {recentSales?.today.salesCount ?? 0}
-              </strong>
-            </div>
-          </div>
-
-          <div className="today-split">
-            <span>
-              Efectivo:{' '}
-              <strong>{formatClp(recentSales?.today.cashTotalClp ?? 0)}</strong>
+          <div className="today-metrics-inline">
+            <span className="today-metric-chip today-metric-chip--accent">
+              <span>Total hoy:</span>
+              <strong>{formatClp(recentSales?.today.totalClp ?? 0)}</strong>
             </span>
-            <span>
-              Fiado:{' '}
-              <strong>{formatClp(recentSales?.today.fiadoTotalClp ?? 0)}</strong>
+            <span className="today-metric-chip">
+              <span>Efectivo:</span>
+              <strong>
+                {formatClp(recentSales?.today.cashTotalClp ?? 0)}
+              </strong>
+            </span>
+            <span className="today-metric-chip">
+              <span>Fiado:</span>
+              <strong>
+                {formatClp(recentSales?.today.fiadoTotalClp ?? 0)}
+              </strong>
+            </span>
+            <span className="today-metric-chip">
+              <span>Ventas:</span>
+              <strong>{recentSales?.today.salesCount ?? 0}</strong>
             </span>
           </div>
+        </div>
 
-          <h3 className="section-label">Últimas ventas de hoy</h3>
-          {!recentSales || recentSales.sales.length === 0 ? (
-            <p className="empty-inline">
-              Todavía no hay ventas registradas hoy.
-            </p>
-          ) : (
-            <ul className="recent-sales-list">
-              {recentSales.sales.map((sale) => (
-                <li key={sale.id} className="recent-sale-row">
-                  <div className="recent-sale-top">
-                    <span className="recent-sale-name">{sale.productName}</span>
-                    <strong className="recent-sale-total">
-                      {formatClp(sale.totalClp)}
-                    </strong>
-                  </div>
-                  <div className="recent-sale-meta">
-                    <span>
+        {!recentSales || recentSales.sales.length === 0 ? (
+          <p className="empty-inline">
+            Todavía no hay ventas registradas hoy.
+          </p>
+        ) : (
+          <div className="table-scroll">
+            <table className="recent-sales-table">
+              <thead>
+                <tr>
+                  <th>Hora</th>
+                  <th>Producto</th>
+                  <th>Cantidad</th>
+                  <th>Pago</th>
+                  <th>Operador</th>
+                  <th className="col-num">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recentSales.sales.map((sale) => (
+                  <tr key={sale.id}>
+                    <td className="ledger-date-cell">
+                      {formatChileTime(sale.soldAt)}
+                    </td>
+                    <td>
+                      <strong>{sale.productName}</strong>
+                    </td>
+                    <td className="tabular-nums">
                       {formatSaleQuantity(
                         sale.pricingMode,
                         sale.quantity,
                         sale.grams
                       )}
-                    </span>
-                    <span>·</span>
-                    <span
-                      className={
-                        sale.paymentMethod === 'fiado'
-                          ? 'text-warning-strong'
-                          : ''
-                      }
-                    >
-                      {sale.paymentMethod === 'fiado' && sale.fiadoCustomerName
-                        ? `Fiado · ${sale.fiadoCustomerName}`
-                        : PAYMENT_METHOD_LABELS[sale.paymentMethod]}
-                    </span>
-                    {sale.operatorName && (
-                      <>
-                        <span>·</span>
-                        <span>{sale.operatorName}</span>
-                      </>
-                    )}
-                    <span>·</span>
-                    <span>{formatChileTime(sale.soldAt)}</span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      </aside>
+                    </td>
+                    <td>
+                      {sale.paymentMethod === 'fiado' ? (
+                        <span className="pill pill--warning">
+                          {sale.fiadoCustomerName
+                            ? `Fiado · ${sale.fiadoCustomerName}`
+                            : PAYMENT_METHOD_LABELS[sale.paymentMethod]}
+                        </span>
+                      ) : (
+                        <span className="pill pill--success">
+                          {PAYMENT_METHOD_LABELS[sale.paymentMethod]}
+                        </span>
+                      )}
+                    </td>
+                    <td>{sale.operatorName ?? '—'}</td>
+                    <td className="col-num price-strong">
+                      {formatClp(sale.totalClp)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       <ConfirmModal
         open={pendingOverLimitPayload !== null}

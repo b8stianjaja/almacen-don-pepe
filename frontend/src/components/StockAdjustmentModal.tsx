@@ -249,8 +249,8 @@ export function StockAdjustmentModal({
                   type="button"
                   role="tab"
                   aria-selected={weightUnit === 'kg'}
-                  className={`segment-btn ${
-                    weightUnit === 'kg' ? 'segment-btn--active' : ''
+                  className={`segmented-btn ${
+                    weightUnit === 'kg' ? 'segmented-btn--active' : ''
                   }`}
                   onClick={() => {
                     if (weightUnit !== 'kg') {
@@ -273,8 +273,8 @@ export function StockAdjustmentModal({
                   type="button"
                   role="tab"
                   aria-selected={weightUnit === 'g'}
-                  className={`segment-btn ${
-                    weightUnit === 'g' ? 'segment-btn--active' : ''
+                  className={`segmented-btn ${
+                    weightUnit === 'g' ? 'segmented-btn--active' : ''
                   }`}
                   onClick={() => {
                     if (weightUnit !== 'g') {
@@ -403,7 +403,7 @@ export function StockAdjustmentModal({
             </button>
             <button
               type="submit"
-              className="btn btn--primary"
+              className="btn btn--success"
               disabled={isSubmitting || deltaAmount === null || deltaAmount === 0}
             >
               {isSubmitting ? 'Guardando…' : 'Guardar ajuste de stock'}

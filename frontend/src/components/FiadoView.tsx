@@ -336,7 +336,7 @@ export function FiadoView({
     <div className="fiado-page">
       {/* Top KPI Summary */}
       <section className="fiado-kpi-strip" aria-label="Resumen de fiado">
-        <div className="kpi-card">
+        <div className="kpi-card kpi-card--brand">
           <span className="kpi-label">Total fiado por cobrar</span>
           <strong className="kpi-value">
             {formatClp(summary.totalReceivableClp)}
@@ -686,7 +686,7 @@ export function FiadoView({
                   </span>
                   <button
                     type="button"
-                    className="btn btn--primary btn--sm"
+                    className="btn btn--warning btn--sm"
                     onClick={() =>
                       onRequestOperatorPin(
                         'Active su PIN de operador para registrar movimientos en la libreta.'

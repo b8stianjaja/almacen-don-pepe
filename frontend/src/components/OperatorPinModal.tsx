@@ -310,7 +310,7 @@ export function OperatorPinModal({
               </button>
               <button
                 type="submit"
-                className="btn btn--primary"
+                className="btn btn--success"
                 disabled={
                   isVerifying ||
                   selectedOperatorId === null ||

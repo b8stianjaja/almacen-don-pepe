@@ -95,7 +95,7 @@ export function AnalyticsPanel() {
       <section className="panel">
         <div className="reports-section-header">
           <div>
-            <h3 className="panel-title">Analítica del almacén</h3>
+            <h3 className="panel-heading">Analítica del almacén</h3>
             <p className="panel-subtitle">
               {data
                 ? `Período de ventas y merma: ${formatBusinessDate(data.startDate)} al ${formatBusinessDate(data.endDate)} (${data.days} días · Chile).`
@@ -105,7 +105,7 @@ export function AnalyticsPanel() {
 
           <div className="reports-toolbar-actions">
             <div
-              className="filter-pills"
+              className="inventory-subtabs"
               role="group"
               aria-label="Período de analítica"
             >
@@ -144,7 +144,7 @@ export function AnalyticsPanel() {
         )}
 
         {isLoading && !data ? (
-          <p className="muted">Calculando indicadores del almacén…</p>
+          <p className="empty-inline">Calculando indicadores del almacén…</p>
         ) : null}
       </section>
 
@@ -154,7 +154,7 @@ export function AnalyticsPanel() {
           <section className="panel">
             <div className="reports-section-header">
               <div>
-                <h3 className="panel-title">
+                <h3 className="panel-heading">
                   Margen real por categoría (descontando merma)
                 </h3>
                 <p className="panel-subtitle">
@@ -169,13 +169,13 @@ export function AnalyticsPanel() {
                 <thead>
                   <tr>
                     <th>Categoría</th>
-                    <th className="numeric">Ventas</th>
-                    <th className="numeric">Ingresos</th>
-                    <th className="numeric">Costo ventas</th>
-                    <th className="numeric">Merma</th>
-                    <th className="numeric">Margen bruto</th>
-                    <th className="numeric">Margen real</th>
-                    <th className="numeric">% Real</th>
+                    <th className="col-num">Ventas</th>
+                    <th className="col-num">Ingresos</th>
+                    <th className="col-num">Costo ventas</th>
+                    <th className="col-num">Merma</th>
+                    <th className="col-num">Margen bruto</th>
+                    <th className="col-num">Margen real</th>
+                    <th className="col-num">% Real</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -197,12 +197,12 @@ export function AnalyticsPanel() {
                             <span className="pill pill--warning">Fresco</span>
                           )}
                         </td>
-                        <td className="numeric">{row.salesCount}</td>
-                        <td className="numeric">{formatClp(row.revenueClp)}</td>
-                        <td className="numeric">
+                        <td className="col-num">{row.salesCount}</td>
+                        <td className="col-num">{formatClp(row.revenueClp)}</td>
+                        <td className="col-num">
                           {formatClp(row.costOfGoodsClp)}
                         </td>
-                        <td className="numeric">
+                        <td className="col-num">
                           {row.mermaLossClp > 0 ? (
                             <span className="text-danger-strong">
                               -{formatClp(row.mermaLossClp)} ({row.mermaCount})
@@ -211,10 +211,10 @@ export function AnalyticsPanel() {
                             '$0'
                           )}
                         </td>
-                        <td className="numeric">
+                        <td className="col-num">
                           {formatClp(row.grossMarginClp)}
                         </td>
-                        <td className="numeric">
+                        <td className="col-num">
                           <strong
                             className={
                               marginTone === 'danger'
@@ -225,7 +225,7 @@ export function AnalyticsPanel() {
                             {formatClp(row.trueMarginClp)}
                           </strong>
                         </td>
-                        <td className="numeric">
+                        <td className="col-num">
                           {formatPercent(row.trueMarginPct)}
                         </td>
                       </tr>
@@ -237,35 +237,35 @@ export function AnalyticsPanel() {
                     <td>
                       <strong>Total ({data.days} días)</strong>
                     </td>
-                    <td className="numeric">
+                    <td className="col-num">
                       <strong>{data.marginTotals.salesCount}</strong>
                     </td>
-                    <td className="numeric">
+                    <td className="col-num">
                       <strong>{formatClp(data.marginTotals.revenueClp)}</strong>
                     </td>
-                    <td className="numeric">
+                    <td className="col-num">
                       <strong>
                         {formatClp(data.marginTotals.costOfGoodsClp)}
                       </strong>
                     </td>
-                    <td className="numeric">
+                    <td className="col-num">
                       <strong>
                         {data.marginTotals.mermaLossClp > 0
                           ? `-${formatClp(data.marginTotals.mermaLossClp)}`
                           : '$0'}
                       </strong>
                     </td>
-                    <td className="numeric">
+                    <td className="col-num">
                       <strong>
                         {formatClp(data.marginTotals.grossMarginClp)}
                       </strong>
                     </td>
-                    <td className="numeric">
+                    <td className="col-num">
                       <strong>
                         {formatClp(data.marginTotals.trueMarginClp)}
                       </strong>
                     </td>
-                    <td className="numeric">
+                    <td className="col-num">
                       <strong>
                         {formatPercent(data.marginTotals.trueMarginPct)}
                       </strong>
@@ -280,7 +280,7 @@ export function AnalyticsPanel() {
           <section className="panel">
             <div className="reports-section-header">
               <div>
-                <h3 className="panel-title">
+                <h3 className="panel-heading">
                   Productos más vendidos ({data.days} días)
                 </h3>
                 <p className="panel-subtitle">
@@ -294,7 +294,7 @@ export function AnalyticsPanel() {
               <div className="subpanel">
                 <h4 className="subpanel-title">Por ingresos ($)</h4>
                 {data.topSellers.byRevenue.length === 0 ? (
-                  <p className="muted">Sin ventas en este período.</p>
+                  <p className="empty-inline">Sin ventas en este período.</p>
                 ) : (
                   <ol className="ranked-list">
                     {data.topSellers.byRevenue.map((item) => (
@@ -306,7 +306,7 @@ export function AnalyticsPanel() {
                             {item.salesCount === 1 ? 'venta' : 'ventas'}
                           </div>
                         </div>
-                        <strong className="numeric">
+                        <strong className="tabular-nums">
                           {formatClp(item.totalRevenueClp)}
                         </strong>
                       </li>
@@ -318,7 +318,7 @@ export function AnalyticsPanel() {
               <div className="subpanel">
                 <h4 className="subpanel-title">Por unidades / atados</h4>
                 {data.topSellers.byUnits.length === 0 ? (
-                  <p className="muted">
+                  <p className="empty-inline">
                     Sin ventas por unidad o atado en este período.
                   </p>
                 ) : (
@@ -327,11 +327,11 @@ export function AnalyticsPanel() {
                       <li key={`unit-${item.productId}`} className="ranked-item">
                         <div>
                           <strong>{item.productName}</strong>
-                          <div className="table-subtext">
+                          <div className="table-subtext tabular-nums">
                             {formatClp(item.totalRevenueClp)}
                           </div>
                         </div>
-                        <strong className="numeric">
+                        <strong className="tabular-nums">
                           {formatStockAmount(
                             item.totalQuantity,
                             item.pricingMode
@@ -346,18 +346,18 @@ export function AnalyticsPanel() {
               <div className="subpanel">
                 <h4 className="subpanel-title">Por peso (kg / g)</h4>
                 {data.topSellers.byWeight.length === 0 ? (
-                  <p className="muted">Sin ventas por peso en este período.</p>
+                  <p className="empty-inline">Sin ventas por peso en este período.</p>
                 ) : (
                   <ol className="ranked-list">
                     {data.topSellers.byWeight.map((item) => (
                       <li key={`kg-${item.productId}`} className="ranked-item">
                         <div>
                           <strong>{item.productName}</strong>
-                          <div className="table-subtext">
+                          <div className="table-subtext tabular-nums">
                             {formatClp(item.totalRevenueClp)}
                           </div>
                         </div>
-                        <strong className="numeric">
+                        <strong className="tabular-nums">
                           {formatWeightSmart(item.totalGrams)}
                         </strong>
                       </li>
@@ -372,7 +372,7 @@ export function AnalyticsPanel() {
           <section className="panel">
             <div className="reports-section-header">
               <div>
-                <h3 className="panel-title">
+                <h3 className="panel-heading">
                   Horas punta ({data.days} días · hora local Chile)
                 </h3>
                 <p className="panel-subtitle">
@@ -393,7 +393,7 @@ export function AnalyticsPanel() {
             </div>
 
             {visibleHours.length === 0 ? (
-              <p className="muted">
+              <p className="empty-inline">
                 No hay ventas registradas para mostrar distribución horaria.
               </p>
             ) : (
@@ -421,7 +421,7 @@ export function AnalyticsPanel() {
                           style={{ width: `${widthPct}%` }}
                         />
                       </div>
-                      <span className="peak-hour-stats numeric">
+                      <span className="peak-hour-stats tabular-nums">
                         <strong>{bucket.salesCount}</strong>{' '}
                         {bucket.salesCount === 1 ? 'venta' : 'ventas'} ·{' '}
                         {formatClp(bucket.totalClp)}
@@ -437,7 +437,7 @@ export function AnalyticsPanel() {
           <section className="panel">
             <div className="reports-section-header">
               <div>
-                <h3 className="panel-title">
+                <h3 className="panel-heading">
                   Variación de costos en proveedores y feria (historial
                   completo)
                 </h3>
@@ -449,7 +449,7 @@ export function AnalyticsPanel() {
             </div>
 
             {data.priceCreep.length === 0 ? (
-              <p className="muted">
+              <p className="empty-inline">
                 Aún no hay productos con al menos 2 compras registradas para
                 comparar evolución de costos.
               </p>
@@ -459,11 +459,11 @@ export function AnalyticsPanel() {
                   <thead>
                     <tr>
                       <th>Producto</th>
-                      <th className="numeric">Compras</th>
-                      <th className="numeric">Primer costo</th>
-                      <th className="numeric">Último costo</th>
-                      <th className="numeric">Variación ($)</th>
-                      <th className="numeric">Variación (%)</th>
+                      <th className="col-num">Compras</th>
+                      <th className="col-num">Primer costo</th>
+                      <th className="col-num">Último costo</th>
+                      <th className="col-num">Variación ($)</th>
+                      <th className="col-num">Variación (%)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -482,8 +482,8 @@ export function AnalyticsPanel() {
                               {CATEGORY_LABELS[item.category]}
                             </div>
                           </td>
-                          <td className="numeric">{item.purchaseCount}</td>
-                          <td className="numeric">
+                          <td className="col-num">{item.purchaseCount}</td>
+                          <td className="col-num">
                             <div>
                               {formatPriceWithUnit(
                                 item.earliestUnitCostClp,
@@ -501,7 +501,7 @@ export function AnalyticsPanel() {
                               )}
                             </div>
                           </td>
-                          <td className="numeric">
+                          <td className="col-num">
                             <div>
                               <strong>
                                 {formatPriceWithUnit(
@@ -519,7 +519,7 @@ export function AnalyticsPanel() {
                               {formatChileShortDateTime(item.latestPurchasedAt)}
                             </div>
                           </td>
-                          <td className="numeric">
+                          <td className="col-num">
                             <span
                               className={`cost-delta-pill ${
                                 changeTone === 'danger'
@@ -532,7 +532,7 @@ export function AnalyticsPanel() {
                               {formatSignedClp(item.changeClp)}
                             </span>
                           </td>
-                          <td className="numeric">
+                          <td className="col-num">
                             <strong>
                               {formatSignedPercent(item.changePct)}
                             </strong>
@@ -550,7 +550,7 @@ export function AnalyticsPanel() {
           <section className="panel">
             <div className="reports-section-header">
               <div>
-                <h3 className="panel-title">Salud del fiado (estado actual)</h3>
+                <h3 className="panel-heading">Salud del fiado (estado actual)</h3>
                 <p className="panel-subtitle">
                   Resumen consolidado de la libreta de vecinos de confianza.
                 </p>
@@ -558,7 +558,7 @@ export function AnalyticsPanel() {
             </div>
 
             <div className="reports-kpi-grid reports-kpi-grid--3">
-              <div className="kpi-card">
+              <div className="kpi-card kpi-card--brand">
                 <span className="kpi-label">Total por cobrar</span>
                 <strong className="kpi-value">
                   {formatClp(data.fiadoHealth.totalReceivableClp)}
@@ -616,9 +616,9 @@ export function AnalyticsPanel() {
                   <thead>
                     <tr>
                       <th>Vecino sobre tope referencial</th>
-                      <th className="numeric">Deuda actual</th>
-                      <th className="numeric">Tope referencial</th>
-                      <th className="numeric">Antigüedad</th>
+                      <th className="col-num">Deuda actual</th>
+                      <th className="col-num">Tope referencial</th>
+                      <th className="col-num">Antigüedad</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -630,17 +630,17 @@ export function AnalyticsPanel() {
                             <span className="table-subtext"> (Inactivo)</span>
                           )}
                         </td>
-                        <td className="numeric">
+                        <td className="col-num">
                           <strong className="text-danger-strong">
                             {formatClp(neighbor.currentBalanceClp)}
                           </strong>
                         </td>
-                        <td className="numeric">
+                        <td className="col-num">
                           {neighbor.creditLimitClp !== null
                             ? formatClp(neighbor.creditLimitClp)
                             : '—'}
                         </td>
-                        <td className="numeric">
+                        <td className="col-num">
                           {formatDaysAgoLabel(neighbor.daysUnpaid)}
                         </td>
                       </tr>
