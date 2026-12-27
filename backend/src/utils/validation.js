@@ -1,0 +1,411 @@
+import { HttpError } from './http.js';
+
+export const PRODUCT_CATEGORIES = Object.freeze([
+  'abarrotes',
+  'verduras',
+  'frutas',
+  'pan',
+  'otros',
+]);
+
+export const PRICING_MODES = Object.freeze([
+  'unit',
+  'weight_g',
+  'bundle',
+  'pan',
+]);
+
+export const PAYMENT_METHODS = Object.freeze(['cash', 'fiado']);
+
+export const STORE_TIME_ZONE = 'America/Santiago';
+
+const MAX_PRODUCT_NAME_LENGTH = 120;
+const MAX_BARCODE_LENGTH = 64;
+const MAX_CLP_AMOUNT = 100_000_000;
+const MAX_GRAMS = 500_000;
+const MAX_QUANTITY = 10_000;
+const MIN_CHILEAN_COIN_CLP = 10;
+const CHILEAN_ROUND_UP_THRESHOLD = 6;
+const GRAMS_PER_KILO = 1000;
+
+export function isWeightedPricingMode(pricingMode) {
+  return pricingMode === 'weight_g' || pricingMode === 'pan';
+}
+
+/**
+ * Chilean CLP rounding (Ley de Redondeo):
+ * - Remainder 1..5 rounds down to nearest $10.
+ * - Remainder 6..9 rounds up to nearest $10.
+ * - Any positive exact amount has a minimum of $10 CLP.
+ * @param {number} grams
+ * @param {number} pricePerKgClp
+ * @returns {number}
+ */
+export function calculateWeightedTotalClp(grams, pricePerKgClp) {
+  if (
+    !Number.isInteger(grams) ||
+    grams <= 0 ||
+    !Number.isInteger(pricePerKgClp) ||
+    pricePerKgClp <= 0
+  ) {
+    throw new HttpError(
+      400,
+      'Los gramos y el precio por kilo deben ser enteros positivos.'
+    );
+  }
+
+  const exactClp = (grams * pricePerKgClp) / GRAMS_PER_KILO;
+  const rawInt = Math.round(exactClp);
+  const remainder = rawInt % MIN_CHILEAN_COIN_CLP;
+
+  let rounded = rawInt;
+  if (remainder >= CHILEAN_ROUND_UP_THRESHOLD) {
+    rounded = rawInt + (MIN_CHILEAN_COIN_CLP - remainder);
+  } else if (remainder > 0) {
+    rounded = rawInt - remainder;
+  }
+
+  return Math.max(MIN_CHILEAN_COIN_CLP, rounded);
+}
+
+/**
+ * Calculates integer grams from a requested CLP amount (reverse-CLP mode).
+ * @param {number} requestedClp
+ * @param {number} pricePerKgClp
+ * @returns {number}
+ */
+export function calculateReverseWeightGrams(requestedClp, pricePerKgClp) {
+  if (
+    !Number.isInteger(requestedClp) ||
+    requestedClp <= 0 ||
+    !Number.isInteger(pricePerKgClp) ||
+    pricePerKgClp <= 0
+  ) {
+    throw new HttpError(
+      400,
+      'El monto solicitado y el precio por kilo deben ser enteros positivos.'
+    );
+  }
+
+  const grams = Math.round((requestedClp * GRAMS_PER_KILO) / pricePerKgClp);
+  if (grams < 1) {
+    throw new HttpError(
+      400,
+      'El monto ingresado es demasiado bajo para el precio por kilo de este producto.'
+    );
+  }
+
+  if (grams > MAX_GRAMS) {
+    throw new HttpError(
+      400,
+      'El peso calculado supera el máximo permitido por venta.'
+    );
+  }
+
+  return grams;
+}
+
+/**
+ * Calculates integer cost snapshot for weighted items.
+ * @param {number} grams
+ * @param {number} costPerKgClp
+ * @returns {number}
+ */
+export function calculateWeightedCostClp(grams, costPerKgClp) {
+  if (costPerKgClp === 0) {
+    return 0;
+  }
+  return Math.round((grams * costPerKgClp) / GRAMS_PER_KILO);
+}
+
+export function normalizeBarcode(rawBarcode) {
+  if (rawBarcode === undefined || rawBarcode === null) {
+    return null;
+  }
+
+  if (typeof rawBarcode !== 'string') {
+    throw new HttpError(400, 'El código de barras debe ser texto.');
+  }
+
+  const trimmed = rawBarcode.trim();
+  if (trimmed === '') {
+    return null;
+  }
+
+  if (trimmed.length > MAX_BARCODE_LENGTH) {
+    throw new HttpError(
+      400,
+      `El código de barras no puede superar los ${MAX_BARCODE_LENGTH} caracteres.`
+    );
+  }
+
+  if (/\s/.test(trimmed)) {
+    throw new HttpError(
+      400,
+      'El código de barras no puede contener espacios internos.'
+    );
+  }
+
+  return trimmed;
+}
+
+function parseStrictInteger(value, fieldLabel, { min, max }) {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    throw new HttpError(400, `${fieldLabel} debe ser un número entero.`);
+  }
+  if (value < min || value > max) {
+    throw new HttpError(
+      400,
+      `${fieldLabel} debe estar entre ${min.toLocaleString('es-CL')} y ${max.toLocaleString('es-CL')}.`
+    );
+  }
+  return value;
+}
+
+export function validateProductPayload(body) {
+  if (typeof body.name !== 'string') {
+    throw new HttpError(400, 'El nombre del producto es obligatorio.');
+  }
+
+  const name = body.name.trim();
+  if (name.length === 0) {
+    throw new HttpError(400, 'El nombre del producto no puede estar vacío.');
+  }
+  if (name.length > MAX_PRODUCT_NAME_LENGTH) {
+    throw new HttpError(
+      400,
+      `El nombre del producto no puede superar los ${MAX_PRODUCT_NAME_LENGTH} caracteres.`
+    );
+  }
+
+  const barcode = normalizeBarcode(body.barcode);
+
+  if (
+    typeof body.category !== 'string' ||
+    !PRODUCT_CATEGORIES.includes(body.category)
+  ) {
+    throw new HttpError(
+      400,
+      'La categoría no es válida. Use abarrotes, verduras, frutas, pan u otros.'
+    );
+  }
+
+  if (
+    typeof body.pricingMode !== 'string' ||
+    !PRICING_MODES.includes(body.pricingMode)
+  ) {
+    throw new HttpError(
+      400,
+      'El modo de venta no es válido. Use unit, weight_g, bundle o pan.'
+    );
+  }
+
+  const salePriceClp = parseStrictInteger(
+    body.salePriceClp,
+    'El precio de venta (CLP)',
+    { min: 1, max: MAX_CLP_AMOUNT }
+  );
+
+  const rawCost = body.costClp === undefined ? 0 : body.costClp;
+  const costClp = parseStrictInteger(rawCost, 'El costo (CLP)', {
+    min: 0,
+    max: MAX_CLP_AMOUNT,
+  });
+
+  const quickAccess =
+    body.quickAccess === undefined ? false : Boolean(body.quickAccess);
+  const active = body.active === undefined ? true : Boolean(body.active);
+
+  return {
+    name,
+    barcode,
+    category: body.category,
+    pricingMode: body.pricingMode,
+    salePriceClp,
+    costClp,
+    quickAccess: quickAccess ? 1 : 0,
+    active: active ? 1 : 0,
+  };
+}
+
+export function validatePricePatchPayload(body) {
+  const salePriceClp = parseStrictInteger(
+    body.salePriceClp,
+    'El precio de venta (CLP)',
+    { min: 1, max: MAX_CLP_AMOUNT }
+  );
+
+  let costClp = undefined;
+  if (body.costClp !== undefined) {
+    costClp = parseStrictInteger(body.costClp, 'El costo (CLP)', {
+      min: 0,
+      max: MAX_CLP_AMOUNT,
+    });
+  }
+
+  return { salePriceClp, costClp };
+}
+
+export function validateStatusPatchPayload(body) {
+  if (typeof body.active !== 'boolean') {
+    throw new HttpError(400, 'El campo "active" debe ser verdadero o falso.');
+  }
+  return { active: body.active ? 1 : 0 };
+}
+
+export function validateSalePayload(body) {
+  const productId = parseStrictInteger(body.productId, 'El producto', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  const paymentMethod = body.paymentMethod ?? 'cash';
+  if (
+    typeof paymentMethod !== 'string' ||
+    !PAYMENT_METHODS.includes(paymentMethod)
+  ) {
+    throw new HttpError(
+      400,
+      'El medio de pago no es válido. Use efectivo (cash) o fiado.'
+    );
+  }
+
+  const hasQuantity = body.quantity !== undefined && body.quantity !== null;
+  const hasGrams = body.grams !== undefined && body.grams !== null;
+  const hasRequestedClp =
+    body.requestedClp !== undefined && body.requestedClp !== null;
+
+  const providedCount =
+    Number(hasQuantity) + Number(hasGrams) + Number(hasRequestedClp);
+  if (providedCount !== 1) {
+    throw new HttpError(
+      400,
+      'Debe indicar exactamente uno de los siguientes valores: cantidad, gramos o monto en CLP.'
+    );
+  }
+
+  const quantity = hasQuantity
+    ? parseStrictInteger(body.quantity, 'La cantidad', {
+        min: 1,
+        max: MAX_QUANTITY,
+      })
+    : null;
+
+  const grams = hasGrams
+    ? parseStrictInteger(body.grams, 'El peso en gramos', {
+        min: 1,
+        max: MAX_GRAMS,
+      })
+    : null;
+
+  const requestedClp = hasRequestedClp
+    ? parseStrictInteger(body.requestedClp, 'El monto en CLP', {
+        min: 1,
+        max: MAX_CLP_AMOUNT,
+      })
+    : null;
+
+  return {
+    productId,
+    paymentMethod,
+    quantity,
+    grams,
+    requestedClp,
+  };
+}
+
+function getZonedDateParts(date, timeZone) {
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  });
+
+  const parts = {};
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type !== 'literal') {
+      parts[part.type] = Number(part.value);
+    }
+  }
+
+  return {
+    year: parts.year,
+    month: parts.month,
+    day: parts.day,
+    hour: parts.hour,
+    minute: parts.minute,
+    second: parts.second,
+  };
+}
+
+/**
+ * Converts a local calendar midnight (year, month, day 00:00:00) in the given IANA timezone
+ * into its exact UTC Date, accounting for DST transitions.
+ */
+function zonedMidnightToUtcDate(year, month, day, timeZone) {
+  const targetLocalAsUtcMs = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+  let candidateMs = targetLocalAsUtcMs;
+
+  // Two passes stabilize exact offset even on DST transition midnight dates.
+  for (let pass = 0; pass < 2; pass += 1) {
+    const parts = getZonedDateParts(new Date(candidateMs), timeZone);
+    const displayedAsUtcMs = Date.UTC(
+      parts.year,
+      parts.month - 1,
+      parts.day,
+      parts.hour,
+      parts.minute,
+      parts.second,
+      0
+    );
+    const offsetMs = displayedAsUtcMs - candidateMs;
+    candidateMs = targetLocalAsUtcMs - offsetMs;
+  }
+
+  return new Date(candidateMs);
+}
+
+/**
+ * Computes the UTC ISO-8601 bounds [startIso, endIso) for the current business day in Chile local time.
+ * @param {Date} [referenceDate]
+ * @param {string} [timeZone]
+ */
+export function getStoreDayUtcBounds(
+  referenceDate = new Date(),
+  timeZone = STORE_TIME_ZONE
+) {
+  const localNow = getZonedDateParts(referenceDate, timeZone);
+  const startUtc = zonedMidnightToUtcDate(
+    localNow.year,
+    localNow.month,
+    localNow.day,
+    timeZone
+  );
+
+  // Calendar date + 1 day handled safely via Date.UTC rollover.
+  const nextCal = new Date(
+    Date.UTC(localNow.year, localNow.month - 1, localNow.day + 1)
+  );
+  const endUtc = zonedMidnightToUtcDate(
+    nextCal.getUTCFullYear(),
+    nextCal.getUTCMonth() + 1,
+    nextCal.getUTCDate(),
+    timeZone
+  );
+
+  const businessDate = `${String(localNow.year).padStart(4, '0')}-${String(
+    localNow.month
+  ).padStart(2, '0')}-${String(localNow.day).padStart(2, '0')}`;
+
+  return {
+    businessDate,
+    timeZone,
+    startUtcIso: startUtc.toISOString(),
+    endUtcIso: endUtc.toISOString(),
+  };
+}

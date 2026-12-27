@@ -1,0 +1,314 @@
+import { withImmediateTransaction } from '../db.js';
+import { HttpError } from '../utils/http.js';
+import { PRODUCT_CATEGORIES } from '../utils/validation.js';
+
+function mapProductRow(row) {
+  return {
+    id: Number(row.id),
+    name: String(row.name),
+    barcode: row.barcode === null ? null : String(row.barcode),
+    category: String(row.category),
+    pricingMode: String(row.pricing_mode),
+    salePriceClp: Number(row.sale_price_clp),
+    costClp: Number(row.cost_clp),
+    quickAccess: Number(row.quick_access) === 1,
+    active: Number(row.active) === 1,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+function normalizeSearchText(value) {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function isUniqueBarcodeConstraintError(error) {
+  return (
+    error instanceof Error &&
+    error.message.includes('UNIQUE constraint failed: products.barcode')
+  );
+}
+
+export function listProducts(
+  db,
+  { query = '', category = '', includeInactive = false } = {}
+) {
+  if (category !== '' && !PRODUCT_CATEGORIES.includes(category)) {
+    throw new HttpError(400, 'La categoría solicitada no es válida.');
+  }
+
+  const conditions = [];
+  const params = [];
+
+  if (!includeInactive) {
+    conditions.push('active = 1');
+  }
+
+  if (category !== '') {
+    conditions.push('category = ?');
+    params.push(category);
+  }
+
+  const whereClause =
+    conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const rows = db
+    .prepare(
+      `
+      SELECT
+        id,
+        name,
+        barcode,
+        category,
+        pricing_mode,
+        sale_price_clp,
+        cost_clp,
+        quick_access,
+        active,
+        created_at,
+        updated_at
+      FROM products
+      ${whereClause}
+      ORDER BY active DESC, quick_access DESC, name COLLATE NOCASE ASC
+      `
+    )
+    .all(...params);
+
+  let products = rows.map(mapProductRow);
+
+  const normalizedQuery = normalizeSearchText(query);
+  if (normalizedQuery !== '') {
+    products = products.filter((product) => {
+      const normalizedName = normalizeSearchText(product.name);
+      const normalizedBarcode = product.barcode
+        ? product.barcode.toLowerCase()
+        : '';
+      return (
+        normalizedName.includes(normalizedQuery) ||
+        normalizedBarcode.includes(normalizedQuery)
+      );
+    });
+  }
+
+  return products;
+}
+
+export function getProductById(db, id) {
+  const row = db
+    .prepare(
+      `
+      SELECT
+        id,
+        name,
+        barcode,
+        category,
+        pricing_mode,
+        sale_price_clp,
+        cost_clp,
+        quick_access,
+        active,
+        created_at,
+        updated_at
+      FROM products
+      WHERE id = ?
+      `
+    )
+    .get(id);
+
+  return row ? mapProductRow(row) : null;
+}
+
+export function getProductByBarcode(db, barcode) {
+  const row = db
+    .prepare(
+      `
+      SELECT
+        id,
+        name,
+        barcode,
+        category,
+        pricing_mode,
+        sale_price_clp,
+        cost_clp,
+        quick_access,
+        active,
+        created_at,
+        updated_at
+      FROM products
+      WHERE barcode = ?
+      `
+    )
+    .get(barcode);
+
+  return row ? mapProductRow(row) : null;
+}
+
+export function createProduct(db, input) {
+  const now = new Date().toISOString();
+
+  try {
+    return withImmediateTransaction(db, () => {
+      const result = db
+        .prepare(
+          `
+          INSERT INTO products (
+            name,
+            barcode,
+            category,
+            pricing_mode,
+            sale_price_clp,
+            cost_clp,
+            quick_access,
+            active,
+            created_at,
+            updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `
+        )
+        .run(
+          input.name,
+          input.barcode,
+          input.category,
+          input.pricingMode,
+          input.salePriceClp,
+          input.costClp,
+          input.quickAccess,
+          input.active,
+          now,
+          now
+        );
+
+      return getProductById(db, Number(result.lastInsertRowid));
+    });
+  } catch (error) {
+    if (isUniqueBarcodeConstraintError(error)) {
+      throw new HttpError(
+        409,
+        `Ya existe otro producto con el código de barras "${input.barcode}".`
+      );
+    }
+    throw error;
+  }
+}
+
+export function updateProduct(db, id, input) {
+  const now = new Date().toISOString();
+
+  try {
+    return withImmediateTransaction(db, () => {
+      const existing = getProductById(db, id);
+      if (!existing) {
+        throw new HttpError(404, 'Producto no encontrado.');
+      }
+
+      db.prepare(
+        `
+        UPDATE products
+        SET
+          name = ?,
+          barcode = ?,
+          category = ?,
+          pricing_mode = ?,
+          sale_price_clp = ?,
+          cost_clp = ?,
+          quick_access = ?,
+          active = ?,
+          updated_at = ?
+        WHERE id = ?
+        `
+      ).run(
+        input.name,
+        input.barcode,
+        input.category,
+        input.pricingMode,
+        input.salePriceClp,
+        input.costClp,
+        input.quickAccess,
+        input.active,
+        now,
+        id
+      );
+
+      return getProductById(db, id);
+    });
+  } catch (error) {
+    if (isUniqueBarcodeConstraintError(error)) {
+      throw new HttpError(
+        409,
+        `Ya existe otro producto con el código de barras "${input.barcode}".`
+      );
+    }
+    throw error;
+  }
+}
+
+export function updateProductPrice(db, id, { salePriceClp, costClp }) {
+  const now = new Date().toISOString();
+
+  return withImmediateTransaction(db, () => {
+    const existing = getProductById(db, id);
+    if (!existing) {
+      throw new HttpError(404, 'Producto no encontrado.');
+    }
+
+    const nextCostClp = costClp === undefined ? existing.costClp : costClp;
+
+    db.prepare(
+      `
+      UPDATE products
+      SET sale_price_clp = ?, cost_clp = ?, updated_at = ?
+      WHERE id = ?
+      `
+    ).run(salePriceClp, nextCostClp, now, id);
+
+    return getProductById(db, id);
+  });
+}
+
+export function updateProductStatus(db, id, { active }) {
+  const now = new Date().toISOString();
+
+  return withImmediateTransaction(db, () => {
+    const existing = getProductById(db, id);
+    if (!existing) {
+      throw new HttpError(404, 'Producto no encontrado.');
+    }
+
+    db.prepare(
+      `
+      UPDATE products
+      SET active = ?, updated_at = ?
+      WHERE id = ?
+      `
+    ).run(active, now, id);
+
+    return getProductById(db, id);
+  });
+}
+
+export function deleteProduct(db, id) {
+  return withImmediateTransaction(db, () => {
+    const existing = getProductById(db, id);
+    if (!existing) {
+      throw new HttpError(404, 'Producto no encontrado.');
+    }
+
+    const salesCountRow = db
+      .prepare('SELECT COUNT(*) AS count FROM sales_log WHERE product_id = ?')
+      .get(id);
+
+    if (Number(salesCountRow?.count ?? 0) > 0) {
+      throw new HttpError(
+        409,
+        'Este producto ya tiene ventas registradas; desactívelo en lugar de eliminarlo para conservar el historial.'
+      );
+    }
+
+    db.prepare('DELETE FROM products WHERE id = ?').run(id);
+    return { deletedId: id };
+  });
+}

@@ -1,211 +1,192 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchHealth, type HealthData } from './api/health';
+import { fetchProducts } from './api/products';
+import { fetchRecentSales } from './api/sales';
+import { CatalogView } from './components/CatalogView';
+import { CounterView } from './components/CounterView';
+import type { Product, RecentSalesResponse } from './types/domain';
+
+type ActiveTab = 'counter' | 'catalog';
 
 type ConnectionState =
-  | {
-      status: 'loading';
-      checkedAt: Date | null;
-    }
-  | {
-      status: 'connected';
-      data: HealthData;
-      checkedAt: Date;
-    }
-  | {
-      status: 'error';
-      title: string;
-      detail: string;
-      httpStatus: number | null;
-      databaseConnected: boolean;
-      journalMode: string | null;
-      checkedAt: Date;
-    };
-
-const chileanTimeFormatter = new Intl.DateTimeFormat('es-CL', {
-  dateStyle: 'short',
-  timeStyle: 'medium',
-});
-
-function formatCheckedAt(date: Date | null): string {
-  if (date === null) {
-    return 'Aún sin verificar';
-  }
-  return chileanTimeFormatter.format(date);
-}
+  | { status: 'loading' }
+  | { status: 'connected'; data: HealthData }
+  | { status: 'error'; title: string; detail: string };
 
 export function App() {
-  const [state, setState] = useState<ConnectionState>({
+  const [activeTab, setActiveTab] = useState<ActiveTab>('counter');
+  const [connection, setConnection] = useState<ConnectionState>({
     status: 'loading',
-    checkedAt: null,
   });
+  const [products, setProducts] = useState<Product[]>([]);
+  const [recentSales, setRecentSales] = useState<RecentSalesResponse | null>(
+    null
+  );
+  const [isLoadingData, setIsLoadingData] = useState(true);
+  const [dataError, setDataError] = useState<string | null>(null);
 
-  const activeControllerRef = useRef<AbortController | null>(null);
-  const requestIdRef = useRef(0);
+  const controllerRef = useRef<AbortController | null>(null);
+  const loadIdRef = useRef(0);
 
-  const runHealthCheck = useCallback(async () => {
-    activeControllerRef.current?.abort();
+  const loadWorkspaceData = useCallback(async () => {
+    controllerRef.current?.abort();
     const controller = new AbortController();
-    activeControllerRef.current = controller;
+    controllerRef.current = controller;
 
-    const currentRequestId = requestIdRef.current + 1;
-    requestIdRef.current = currentRequestId;
+    const currentLoadId = loadIdRef.current + 1;
+    loadIdRef.current = currentLoadId;
 
-    setState((previous) => ({
-      status: 'loading',
-      checkedAt: previous.checkedAt,
-    }));
+    setIsLoadingData(true);
+    setDataError(null);
 
     try {
-      const result = await fetchHealth(controller.signal);
-
-      if (requestIdRef.current !== currentRequestId) {
+      const healthResult = await fetchHealth(controller.signal);
+      if (loadIdRef.current !== currentLoadId) {
         return;
       }
 
-      const checkedAt = new Date();
-      if (result.ok) {
-        setState({
-          status: 'connected',
-          data: result.data,
-          checkedAt,
-        });
-      } else {
-        setState({
+      if (!healthResult.ok) {
+        setConnection({
           status: 'error',
-          title: result.title,
-          detail: result.detail,
-          httpStatus: result.httpStatus,
-          databaseConnected: result.databaseConnected,
-          journalMode: result.journalMode,
-          checkedAt,
+          title: healthResult.title,
+          detail: healthResult.detail,
         });
-      }
-    } catch (error) {
-      if (controller.signal.aborted || requestIdRef.current !== currentRequestId) {
+        setIsLoadingData(false);
         return;
       }
 
-      console.error('Error inesperado al verificar el estado del servidor:', error);
-      setState({
-        status: 'error',
-        title: 'Sin conexión con el servidor',
-        detail: 'Ocurrió un error inesperado al consultar el estado del sistema.',
-        httpStatus: null,
-        databaseConnected: false,
-        journalMode: null,
-        checkedAt: new Date(),
-      });
+      setConnection({ status: 'connected', data: healthResult.data });
+
+      const [loadedProducts, loadedRecentSales] = await Promise.all([
+        fetchProducts({ includeInactive: true, signal: controller.signal }),
+        fetchRecentSales(12, controller.signal),
+      ]);
+
+      if (loadIdRef.current !== currentLoadId) {
+        return;
+      }
+
+      setProducts(loadedProducts);
+      setRecentSales(loadedRecentSales);
+    } catch (error) {
+      if (controller.signal.aborted || loadIdRef.current !== currentLoadId) {
+        return;
+      }
+      console.error('Error al cargar los datos del almacén:', error);
+      setDataError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudieron cargar los productos ni las ventas.'
+      );
+    } finally {
+      if (loadIdRef.current === currentLoadId) {
+        setIsLoadingData(false);
+      }
     }
   }, []);
 
+  const refreshProducts = useCallback(async () => {
+    const loadedProducts = await fetchProducts({ includeInactive: true });
+    setProducts(loadedProducts);
+  }, []);
+
+  const refreshRecentSales = useCallback(async () => {
+    const loadedRecentSales = await fetchRecentSales(12);
+    setRecentSales(loadedRecentSales);
+  }, []);
+
   useEffect(() => {
-    void runHealthCheck();
-
+    void loadWorkspaceData();
     return () => {
-      activeControllerRef.current?.abort();
+      controllerRef.current?.abort();
     };
-  }, [runHealthCheck]);
-
-  const isLoading = state.status === 'loading';
-  const isConnected = state.status === 'connected';
-  const isError = state.status === 'error';
-
-  const statusBadgeText = isLoading
-    ? 'Verificando conexión…'
-    : isConnected
-      ? 'Conectado'
-      : state.title;
-
-  const statusDescription = isLoading
-    ? 'Comprobando la conexión con el servidor local y la base de datos.'
-    : isConnected
-      ? 'El servidor local y la base de datos SQLite están funcionando con normalidad.'
-      : state.detail;
-
-  const serverStatusText = isLoading
-    ? 'Verificando…'
-    : isConnected
-      ? 'Activo'
-      : state.httpStatus !== null
-        ? `Error HTTP ${state.httpStatus}`
-        : 'Sin respuesta';
-
-  const databaseStatusText = isLoading
-    ? 'Verificando…'
-    : isConnected
-      ? 'Conectada'
-      : state.databaseConnected
-        ? 'Conectada (con advertencia)'
-        : 'Sin conexión';
-
-  const journalModeText = isLoading
-    ? 'Verificando…'
-    : isConnected
-      ? state.data.database.journalMode.toUpperCase()
-      : state.journalMode
-        ? state.journalMode.toUpperCase()
-        : 'No disponible';
+  }, [loadWorkspaceData]);
 
   return (
-    <main className="page">
-      <div className="container">
-        <header className="header">
-          <p className="eyebrow">Sistema local del negocio</p>
-          <h1 className="title">Almacén Don Pepe</h1>
-        </header>
-
-        <section
-          className={`status-card status-card--${state.status}`}
-          aria-live="polite"
-          aria-busy={isLoading}
-        >
-          <div className="status-header">
-            <span className={`status-badge status-badge--${state.status}`}>
-              <span className="status-indicator" aria-hidden="true" />
-              {statusBadgeText}
-            </span>
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand">
+            <h1 className="brand-title">Almacén Don Pepe</h1>
+            <span className="brand-subtitle">Mostrador y catálogo local</span>
           </div>
 
-          <p className="status-description">{statusDescription}</p>
-
-          <dl className="metrics-grid">
-            <div className="metric-item">
-              <dt className="metric-label">Servidor local</dt>
-              <dd className="metric-value">{serverStatusText}</dd>
-            </div>
-
-            <div className="metric-item">
-              <dt className="metric-label">Base de datos SQLite</dt>
-              <dd className="metric-value">{databaseStatusText}</dd>
-            </div>
-
-            <div className="metric-item">
-              <dt className="metric-label">Modo de registro</dt>
-              <dd className="metric-value">{journalModeText}</dd>
-            </div>
-
-            <div className="metric-item">
-              <dt className="metric-label">Última verificación</dt>
-              <dd className="metric-value">{formatCheckedAt(state.checkedAt)}</dd>
-            </div>
-          </dl>
-
-          <div className="actions">
+          <nav className="nav-tabs" aria-label="Navegación principal">
             <button
               type="button"
-              className="primary-button"
-              onClick={() => void runHealthCheck()}
-              disabled={isLoading}
+              className={`nav-tab ${
+                activeTab === 'counter' ? 'nav-tab--active' : ''
+              }`}
+              onClick={() => setActiveTab('counter')}
             >
-              {isLoading
-                ? 'Verificando conexión…'
-                : isError
-                  ? 'Reintentar conexión'
-                  : 'Actualizar estado'}
+              Mostrador rápido
             </button>
+            <button
+              type="button"
+              className={`nav-tab ${
+                activeTab === 'catalog' ? 'nav-tab--active' : ''
+              }`}
+              onClick={() => setActiveTab('catalog')}
+            >
+              Catálogo y precios
+            </button>
+          </nav>
+
+          <div className="topbar-status" aria-live="polite">
+            <span
+              className={`connection-pill connection-pill--${connection.status}`}
+            >
+              <span className="connection-dot" aria-hidden="true" />
+              {connection.status === 'loading'
+                ? 'Verificando…'
+                : connection.status === 'connected'
+                  ? `Conectado (${connection.data.database.journalMode.toUpperCase()})`
+                  : 'Sin conexión'}
+            </span>
           </div>
-        </section>
-      </div>
-    </main>
+        </div>
+      </header>
+
+      <main className="main-content">
+        {connection.status === 'error' && (
+          <section className="offline-banner" role="alert">
+            <div>
+              <h2 className="offline-title">{connection.title}</h2>
+              <p className="offline-detail">{connection.detail}</p>
+            </div>
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => void loadWorkspaceData()}
+            >
+              Reintentar conexión
+            </button>
+          </section>
+        )}
+
+        {dataError && (
+          <div className="alert alert--error" role="alert">
+            {dataError}
+          </div>
+        )}
+
+        {activeTab === 'counter' ? (
+          <CounterView
+            products={products}
+            recentSales={recentSales}
+            isLoadingData={isLoadingData}
+            onSaleRecorded={async () => {
+              await refreshRecentSales();
+            }}
+          />
+        ) : (
+          <CatalogView
+            products={products}
+            isLoading={isLoadingData}
+            onProductsChanged={refreshProducts}
+          />
+        )}
+      </main>
+    </div>
   );
 }

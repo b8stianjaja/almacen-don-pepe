@@ -23,7 +23,9 @@ function parsePort(rawValue) {
 export const config = Object.freeze({
   host: process.env.HOST?.trim() || DEFAULT_HOST,
   port: parsePort(process.env.PORT),
-  dbPath: fileURLToPath(new URL('../../data/store.db', import.meta.url)),
+  dbPath:
+    process.env.DB_PATH?.trim() ||
+    fileURLToPath(new URL('../../data/store.db', import.meta.url)),
   sqliteBusyTimeoutMs: 5000,
   shutdownTimeoutMs: 5000,
   httpHeadersTimeoutMs: 10000,

@@ -1,11 +1,13 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { runMigrations } from './migrations.js';
+import { seedInitialProductsIfEmpty } from './seed.js';
 
 let dbInstance = null;
 
 /**
- * Opens the local SQLite database and applies mandatory durability and concurrency PRAGMAs.
+ * Opens the local SQLite database, applies mandatory PRAGMAs, runs migrations, and seeds initial data if empty.
  * @param {string} dbPath
  * @param {number} busyTimeoutMs
  * @returns {DatabaseSync}
@@ -26,6 +28,8 @@ export function initializeDatabase(dbPath, busyTimeoutMs) {
     database.exec('PRAGMA journal_mode = WAL;');
     database.exec('PRAGMA foreign_keys = ON;');
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
+    runMigrations(database);
+    seedInitialProductsIfEmpty(database);
   } catch (error) {
     database.close();
     throw error;
@@ -33,6 +37,40 @@ export function initializeDatabase(dbPath, busyTimeoutMs) {
 
   dbInstance = database;
   return dbInstance;
+}
+
+/**
+ * Returns the initialized SQLite database instance.
+ * @returns {DatabaseSync}
+ */
+export function getDatabase() {
+  if (dbInstance === null) {
+    throw new Error('Database has not been initialized.');
+  }
+  return dbInstance;
+}
+
+/**
+ * Executes a synchronous callback inside a BEGIN IMMEDIATE transaction with guaranteed rollback on error.
+ * @template T
+ * @param {DatabaseSync} db
+ * @param {() => T} work
+ * @returns {T}
+ */
+export function withImmediateTransaction(db, work) {
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const result = work();
+    db.exec('COMMIT;');
+    return result;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch (rollbackError) {
+      console.error('[db] Rollback failed after transaction error:', rollbackError);
+    }
+    throw error;
+  }
 }
 
 /**

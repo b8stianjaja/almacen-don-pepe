@@ -1,0 +1,97 @@
+const MIGRATIONS = [
+  {
+    version: 1,
+    name: '001_products_and_sales_log',
+    sql: `
+      CREATE TABLE IF NOT EXISTS products (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        barcode TEXT UNIQUE,
+        category TEXT NOT NULL CHECK (category IN ('abarrotes', 'verduras', 'frutas', 'pan', 'otros')),
+        pricing_mode TEXT NOT NULL CHECK (pricing_mode IN ('unit', 'weight_g', 'bundle', 'pan')),
+        sale_price_clp INTEGER NOT NULL CHECK (sale_price_clp > 0),
+        cost_clp INTEGER NOT NULL DEFAULT 0 CHECK (cost_clp >= 0),
+        quick_access INTEGER NOT NULL DEFAULT 0 CHECK (quick_access IN (0, 1)),
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_products_active_name
+        ON products (active, name);
+
+      CREATE INDEX IF NOT EXISTS idx_products_category
+        ON products (category);
+
+      CREATE TABLE IF NOT EXISTS sales_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE RESTRICT,
+        product_name_snapshot TEXT NOT NULL CHECK (length(trim(product_name_snapshot)) > 0),
+        pricing_mode TEXT NOT NULL CHECK (pricing_mode IN ('unit', 'weight_g', 'bundle', 'pan')),
+        unit_sale_price_clp INTEGER NOT NULL CHECK (unit_sale_price_clp > 0),
+        unit_cost_clp INTEGER NOT NULL CHECK (unit_cost_clp >= 0),
+        quantity INTEGER CHECK (quantity IS NULL OR quantity > 0),
+        grams INTEGER CHECK (grams IS NULL OR grams > 0),
+        total_clp INTEGER NOT NULL CHECK (total_clp > 0),
+        total_cost_clp INTEGER NOT NULL CHECK (total_cost_clp >= 0),
+        payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'fiado')),
+        sold_at TEXT NOT NULL,
+        CHECK (
+          (pricing_mode IN ('unit', 'bundle') AND quantity IS NOT NULL AND grams IS NULL)
+          OR
+          (pricing_mode IN ('weight_g', 'pan') AND grams IS NOT NULL AND quantity IS NULL)
+        )
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_sales_log_sold_at
+        ON sales_log (sold_at);
+
+      CREATE INDEX IF NOT EXISTS idx_sales_log_product_id
+        ON sales_log (product_id);
+    `,
+  },
+];
+
+/**
+ * Runs all pending schema migrations idempotently inside BEGIN IMMEDIATE transactions.
+ * @param {import('node:sqlite').DatabaseSync} db
+ */
+export function runMigrations(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at TEXT NOT NULL
+    );
+  `);
+
+  const appliedRows = db
+    .prepare('SELECT version FROM schema_migrations')
+    .all();
+  const appliedVersions = new Set(appliedRows.map((row) => Number(row.version)));
+
+  const recordMigration = db.prepare(
+    'INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)'
+  );
+
+  for (const migration of MIGRATIONS) {
+    if (appliedVersions.has(migration.version)) {
+      continue;
+    }
+
+    db.exec('BEGIN IMMEDIATE;');
+    try {
+      db.exec(migration.sql);
+      recordMigration.run(
+        migration.version,
+        migration.name,
+        new Date().toISOString()
+      );
+      db.exec('COMMIT;');
+      console.log(`[db] Applied migration ${migration.name}`);
+    } catch (error) {
+      db.exec('ROLLBACK;');
+      throw error;
+    }
+  }
+}
