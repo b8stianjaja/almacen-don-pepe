@@ -1,7 +1,14 @@
-import { existsSync } from 'node:fs';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { extname, join, resolve, sep } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { config } from './config.js';
 import {
   checkDatabaseHealth,
@@ -13,6 +20,7 @@ import { getStoreAnalytics } from './repositories/analytics.js';
 import {
   createDatabaseBackup,
   listDatabaseBackups,
+  resolveDownloadableBackup,
 } from './repositories/backups.js';
 import {
   getCashClosePreview,
@@ -84,6 +92,8 @@ import {
 } from './utils/validation.js';
 
 const EXPECTED_JOURNAL_MODE = 'wal';
+const SHUTDOWN_TOKEN = randomBytes(24).toString('hex');
+const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
 const STATIC_MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -705,6 +715,69 @@ async function handleAnalyticsRoutes(req, res, parsedUrl) {
   throw new HttpError(404, 'Ruta no encontrada.');
 }
 
+function streamBackupDownload(req, res, { filename, fullPath, sizeBytes }) {
+  return new Promise((resolveStream, rejectStream) => {
+    const readStream = createReadStream(fullPath);
+    let settled = false;
+
+    const finish = (error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (!readStream.destroyed) {
+        readStream.destroy();
+      }
+      if (error) {
+        rejectStream(error);
+      } else {
+        resolveStream();
+      }
+    };
+
+    readStream.once('open', () => {
+      if (res.destroyed || req.destroyed) {
+        finish(null);
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': `attachment; filename="${filename}"`,
+        'Content-Length': sizeBytes,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+
+      readStream.pipe(res);
+    });
+
+    readStream.on('error', (error) => {
+      console.error('[backups] Error streaming backup download:', error);
+      if (!res.headersSent) {
+        finish(
+          new HttpError(
+            500,
+            'No se pudo leer el archivo de respaldo para descarga.'
+          )
+        );
+      } else {
+        if (!res.writableEnded) {
+          res.destroy(error);
+        }
+        finish(null);
+      }
+    });
+
+    res.on('finish', () => finish(null));
+    res.on('close', () => finish(null));
+    res.on('error', (error) => {
+      console.error('[backups] Response stream error during download:', error);
+      finish(null);
+    });
+  });
+}
+
 async function handleBackupsRoutes(req, res, parsedUrl) {
   const db = getDatabase();
   const pathname = parsedUrl.pathname;
@@ -731,7 +804,80 @@ async function handleBackupsRoutes(req, res, parsedUrl) {
     return;
   }
 
+  const downloadMatch = pathname.match(/^\/api\/backups\/([^/]+)\/download$/);
+  if (downloadMatch) {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+
+    let decodedFilename;
+    try {
+      decodedFilename = decodeURIComponent(downloadMatch[1]);
+    } catch {
+      throw new HttpError(
+        400,
+        'El nombre del archivo de respaldo en la URL no es válido.'
+      );
+    }
+
+    const target = resolveDownloadableBackup(
+      config.backupsDir,
+      decodedFilename
+    );
+    await streamBackupDownload(req, res, target);
+    return;
+  }
+
   throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+function hasValidShutdownToken(rawHeader) {
+  const headerValue = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  if (typeof headerValue !== 'string') {
+    return false;
+  }
+  const provided = Buffer.from(headerValue.trim(), 'utf8');
+  const expected = Buffer.from(SHUTDOWN_TOKEN, 'utf8');
+  if (provided.byteLength !== expected.byteLength) {
+    return false;
+  }
+  return timingSafeEqual(provided, expected);
+}
+
+function handleSystemRoutes(req, res, parsedUrl) {
+  if (parsedUrl.pathname !== '/api/system/shutdown') {
+    throw new HttpError(404, 'Ruta no encontrada.');
+  }
+
+  if (req.method !== 'POST') {
+    sendMethodNotAllowed(res, ['POST']);
+    return;
+  }
+
+  const remoteAddress = req.socket.remoteAddress ?? '';
+  if (!LOOPBACK_ADDRESSES.has(remoteAddress)) {
+    throw new HttpError(
+      403,
+      'El apagado del servidor solo está permitido desde este equipo.'
+    );
+  }
+
+  if (!hasValidShutdownToken(req.headers['x-shutdown-token'])) {
+    throw new HttpError(
+      403,
+      'Token de apagado inválido o ausente.'
+    );
+  }
+
+  res.once('finish', () => {
+    setImmediate(() => shutdown('API_SHUTDOWN', 0));
+  });
+
+  sendJson(res, 200, {
+    status: 'ok',
+    message: 'Deteniendo Almacén Don Pepe y guardando la base de datos local…',
+  });
 }
 
 async function sendStaticFile(req, res, filePath, cacheControl) {
@@ -891,6 +1037,11 @@ async function routeRequest(req, res) {
     return;
   }
 
+  if (pathname === '/api/system' || pathname.startsWith('/api/system/')) {
+    handleSystemRoutes(req, res, parsedUrl);
+    return;
+  }
+
   if (pathname === '/api' || pathname.startsWith('/api/')) {
     throw new HttpError(404, 'Ruta de API no encontrada.');
   }
@@ -931,6 +1082,43 @@ server.headersTimeout = config.httpHeadersTimeoutMs;
 server.requestTimeout = config.httpRequestTimeoutMs;
 
 let isShuttingDown = false;
+let runtimeStateWritten = false;
+
+function writeRuntimeStateFile() {
+  try {
+    mkdirSync(dirname(config.runtimeStatePath), { recursive: true });
+    writeFileSync(
+      config.runtimeStatePath,
+      JSON.stringify(
+        {
+          pid: process.pid,
+          host: config.host,
+          port: config.port,
+          startedAt: new Date().toISOString(),
+          shutdownToken: SHUTDOWN_TOKEN,
+        },
+        null,
+        2
+      ),
+      'utf8'
+    );
+    runtimeStateWritten = true;
+  } catch (error) {
+    console.error('[server] Could not write runtime state file:', error);
+  }
+}
+
+function removeRuntimeStateFile() {
+  if (!runtimeStateWritten) {
+    return;
+  }
+  runtimeStateWritten = false;
+  try {
+    rmSync(config.runtimeStatePath, { force: true });
+  } catch (error) {
+    console.error('[server] Could not remove runtime state file:', error);
+  }
+}
 
 function shutdown(signal, exitCode = 0) {
   if (isShuttingDown) {
@@ -953,6 +1141,7 @@ function shutdown(signal, exitCode = 0) {
         error
       );
     }
+    removeRuntimeStateFile();
     process.exit(1);
   }, config.shutdownTimeoutMs);
   forceTimer.unref();
@@ -974,6 +1163,7 @@ function shutdown(signal, exitCode = 0) {
       finalExitCode = 1;
     }
 
+    removeRuntimeStateFile();
     process.exitCode = finalExitCode;
   });
 
@@ -1020,9 +1210,10 @@ process.on('unhandledRejection', (reason) => {
 });
 
 server.listen(config.port, config.host, () => {
+  writeRuntimeStateFile();
   const initialHealth = checkDatabaseHealth();
   const hasFrontendDist = existsSync(FRONTEND_INDEX_PATH);
   console.log(
-    `[server] Listening on http://${config.host}:${config.port} (SQLite connected=${initialHealth.connected}, journal_mode=${initialHealth.journalMode ?? 'unknown'}, frontend=${hasFrontendDist ? 'dist' : 'disabled'})`
+    `[server] Listening on http://${config.host}:${config.port} (dataDir="${config.dataDir}", SQLite connected=${initialHealth.connected}, journal_mode=${initialHealth.journalMode ?? 'unknown'}, frontend=${hasFrontendDist ? 'dist' : 'disabled'})`
   );
 });

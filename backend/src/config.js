@@ -37,19 +37,29 @@ function parseBooleanEnv(rawValue, defaultValue = false) {
   );
 }
 
-const resolvedDbPath =
-  process.env.DB_PATH?.trim() ||
-  fileURLToPath(new URL('../../data/store.db', import.meta.url));
+const explicitDbPath = process.env.DB_PATH?.trim();
+const explicitDataDir =
+  process.env.ALMACEN_DATA_DIR?.trim() || process.env.APP_DATA_DIR?.trim();
 
-const resolvedFrontendDistDir =
-  process.env.FRONTEND_DIST_DIR?.trim() ||
-  fileURLToPath(new URL('../../frontend/dist', import.meta.url));
+const resolvedDbPath = explicitDbPath
+  ? resolve(explicitDbPath)
+  : explicitDataDir
+    ? resolve(explicitDataDir, 'store.db')
+    : fileURLToPath(new URL('../../data/store.db', import.meta.url));
+
+const resolvedDataDir = dirname(resolvedDbPath);
+
+const resolvedFrontendDistDir = process.env.FRONTEND_DIST_DIR?.trim()
+  ? resolve(process.env.FRONTEND_DIST_DIR.trim())
+  : fileURLToPath(new URL('../../frontend/dist', import.meta.url));
 
 export const config = Object.freeze({
   host: process.env.HOST?.trim() || DEFAULT_HOST,
   port: parsePort(process.env.PORT),
+  dataDir: resolvedDataDir,
   dbPath: resolvedDbPath,
-  backupsDir: resolve(dirname(resolvedDbPath), 'backups'),
+  backupsDir: resolve(resolvedDataDir, 'backups'),
+  runtimeStatePath: resolve(resolvedDataDir, 'server-runtime.json'),
   frontendDistDir: resolvedFrontendDistDir,
   seedSampleData: parseBooleanEnv(process.env.SEED_SAMPLE_DATA, false),
   sqliteBusyTimeoutMs: 5000,

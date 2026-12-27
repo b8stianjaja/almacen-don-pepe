@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createBackup, fetchBackups } from '../api/reports';
+import {
+  createBackup,
+  downloadBackupFile,
+  fetchBackups,
+} from '../api/reports';
 import type { BackupFileInfo, Operator } from '../types/domain';
 import { formatBytes, formatChileShortDateTime } from '../utils/format';
 
@@ -17,10 +21,14 @@ export function BackupsPanel({
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [isCreating, setIsCreating] = useState(false);
+  const [downloadingFilename, setDownloadingFilename] = useState<string | null>(
+    null
+  );
   const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   const creatingRef = useRef(false);
+  const downloadingRef = useRef(false);
   const controllerRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
 
@@ -102,6 +110,34 @@ export function BackupsPanel({
     }
   };
 
+  const handleDownloadBackup = async (filename: string) => {
+    if (downloadingRef.current) {
+      return;
+    }
+
+    setFeedbackError(null);
+    setFeedbackSuccess(null);
+    downloadingRef.current = true;
+    setDownloadingFilename(filename);
+
+    try {
+      await downloadBackupFile(filename);
+      setFeedbackSuccess(
+        `Descarga iniciada: ${filename}. Guarde el archivo en su pendrive o carpeta segura.`
+      );
+    } catch (error) {
+      console.error('Error al descargar respaldo:', error);
+      setFeedbackError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo descargar el archivo de respaldo.'
+      );
+    } finally {
+      downloadingRef.current = false;
+      setDownloadingFilename(null);
+    }
+  };
+
   return (
     <div className="reports-stack">
       <section className="panel">
@@ -109,10 +145,10 @@ export function BackupsPanel({
           <div>
             <h3 className="panel-heading">Respaldos locales de la base de datos</h3>
             <p className="panel-subtitle">
-              Genera una copia completa e independiente en{' '}
-              <code>data/backups/</code> sin cerrar el almacén (SQLite{' '}
-              <code>VACUUM INTO</code>). Puede copiar estos archivos a un pendrive
-              cuando lo necesite.
+              Genera una copia completa e independiente en la carpeta local de
+              respaldos sin cerrar el almacén (SQLite <code>VACUUM INTO</code>).
+              Presione <strong>Descargar</strong> en cualquier fila para guardar
+              una copia directo en un pendrive.
             </p>
           </div>
           <div className="reports-toolbar-actions">
@@ -120,7 +156,7 @@ export function BackupsPanel({
               type="button"
               className="btn btn--success"
               onClick={() => void handleCreateBackup()}
-              disabled={isCreating}
+              disabled={isCreating || downloadingFilename !== null}
             >
               {isCreating ? 'Creando respaldo…' : 'Crear respaldo ahora'}
             </button>
@@ -128,7 +164,7 @@ export function BackupsPanel({
               type="button"
               className="btn btn--secondary btn--sm"
               onClick={() => void loadBackups()}
-              disabled={isLoading || isCreating}
+              disabled={isLoading || isCreating || downloadingFilename !== null}
             >
               Actualizar lista
             </button>
@@ -157,7 +193,7 @@ export function BackupsPanel({
           <p className="empty-inline">Cargando respaldos guardados…</p>
         ) : backups.length === 0 ? (
           <p className="empty-inline">
-            Aún no hay respaldos guardados en <code>data/backups/</code>. Presione
+            Aún no hay respaldos guardados en la carpeta local. Presione
             &ldquo;Crear respaldo ahora&rdquo; para generar la primera copia.
           </p>
         ) : (
@@ -168,20 +204,35 @@ export function BackupsPanel({
                   <th>Archivo de respaldo</th>
                   <th className="col-num">Tamaño</th>
                   <th>Fecha y hora de creación</th>
+                  <th className="col-actions">Acciones</th>
                 </tr>
               </thead>
               <tbody>
-                {backups.map((item) => (
-                  <tr key={item.filename}>
-                    <td>
-                      <code>{item.filename}</code>
-                    </td>
-                    <td className="col-num">{formatBytes(item.sizeBytes)}</td>
-                    <td className="ledger-date-cell">
-                      {formatChileShortDateTime(item.createdAt)}
-                    </td>
-                  </tr>
-                ))}
+                {backups.map((item) => {
+                  const isDownloadingThis =
+                    downloadingFilename === item.filename;
+                  return (
+                    <tr key={item.filename}>
+                      <td>
+                        <code>{item.filename}</code>
+                      </td>
+                      <td className="col-num">{formatBytes(item.sizeBytes)}</td>
+                      <td className="ledger-date-cell">
+                        {formatChileShortDateTime(item.createdAt)}
+                      </td>
+                      <td className="col-actions">
+                        <button
+                          type="button"
+                          className="btn btn--secondary btn--sm"
+                          onClick={() => void handleDownloadBackup(item.filename)}
+                          disabled={downloadingFilename !== null || isCreating}
+                        >
+                          {isDownloadingThis ? 'Descargando…' : 'Descargar'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

@@ -509,8 +509,8 @@ export function ProductFormModal({
               value={barcode}
               onChange={(event) => setBarcode(event.target.value)}
               onKeyDown={(event) => {
-                // Prevent USB barcode scanner trailing Enter from submitting incomplete forms.
-                if (event.key === 'Enter' && name.trim() === '') {
+                // Prevent USB barcode scanner trailing Enter from submitting the modal prematurely.
+                if (event.key === 'Enter') {
                   event.preventDefault();
                 }
               }}

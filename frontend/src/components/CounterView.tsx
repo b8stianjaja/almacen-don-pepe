@@ -88,6 +88,27 @@ export function CounterView({
   const valueInputRef = useRef<HTMLInputElement | null>(null);
   const submittingSaleRef = useRef(false);
   const barcodeLookupRef = useRef(false);
+  const barcodeControllerRef = useRef<AbortController | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
+  const lastProductSelectAtRef = useRef(0);
+
+  const scheduleFocus = (
+    elementGetter: () => HTMLInputElement | null,
+    options: { select?: boolean; delayMs?: number } = {}
+  ) => {
+    const { select = false, delayMs = 20 } = options;
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+    }
+    focusTimerRef.current = window.setTimeout(() => {
+      focusTimerRef.current = null;
+      const target = elementGetter();
+      target?.focus();
+      if (select) {
+        target?.select();
+      }
+    }, delayMs);
+  };
 
   const activeProducts = useMemo(
     () => products.filter((product) => product.active),
@@ -167,16 +188,29 @@ export function CounterView({
 
   useEffect(() => {
     searchInputRef.current?.focus();
+    return () => {
+      barcodeControllerRef.current?.abort();
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+    };
   }, []);
+
+  useEffect(() => {
+    // Clear any pending over-limit confirmation if the active operator changes or locks.
+    setPendingOverLimitPayload(null);
+  }, [activeOperator?.id]);
 
   const selectProduct = (product: Product, focusValueInput = true) => {
     if (!product.active) {
       setLookupFeedback(
         `"${product.name}" está inactivo. Reactívelo en el catálogo para venderlo.`
       );
+      scheduleFocus(() => searchInputRef.current, { select: true });
       return;
     }
 
+    lastProductSelectAtRef.current = Date.now();
     setSelectedProductId(product.id);
     setScannedOverrideProduct(product);
     setQuantityInput('1');
@@ -191,10 +225,7 @@ export function CounterView({
     setSaleError(null);
 
     if (focusValueInput) {
-      window.setTimeout(() => {
-        valueInputRef.current?.focus();
-        valueInputRef.current?.select();
-      }, 20);
+      scheduleFocus(() => valueInputRef.current, { select: true, delayMs: 20 });
     }
   };
 
@@ -221,6 +252,7 @@ export function CounterView({
         setLookupFeedback(
           `El producto "${localBarcodeMatch.name}" está inactivo en el catálogo.`
         );
+        scheduleFocus(() => searchInputRef.current, { select: true });
         return;
       }
       selectProduct(localBarcodeMatch, true);
@@ -231,24 +263,36 @@ export function CounterView({
     // 2. If it looks like a scanned barcode (no spaces, digits or long code), verify directly against backend
     const looksLikeBarcode = !/\s/.test(trimmed) && /^\d{4,}$/.test(trimmed);
     if (looksLikeBarcode) {
+      barcodeControllerRef.current?.abort();
+      const controller = new AbortController();
+      barcodeControllerRef.current = controller;
+
       barcodeLookupRef.current = true;
       setIsLookingUpBarcode(true);
       try {
-        const found = await lookupProductByBarcode(trimmed);
+        const found = await lookupProductByBarcode(trimmed, controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
         if (!found.active) {
           setLookupFeedback(
             `El producto "${found.name}" está inactivo en el catálogo.`
           );
+          scheduleFocus(() => searchInputRef.current, { select: true });
           return;
         }
         selectProduct(found, true);
         setSearchTerm('');
       } catch (error) {
+        if (controller.signal.aborted) {
+          return;
+        }
         setLookupFeedback(
           error instanceof Error
             ? error.message
             : `No se encontró ningún producto con el código "${trimmed}".`
         );
+        scheduleFocus(() => searchInputRef.current, { select: true });
       } finally {
         barcodeLookupRef.current = false;
         setIsLookingUpBarcode(false);
@@ -264,6 +308,7 @@ export function CounterView({
     }
 
     setLookupFeedback(`No se encontraron productos para "${trimmed}".`);
+    scheduleFocus(() => searchInputRef.current, { select: true });
   };
 
   // Compute live preview figures mirroring backend calculation rules
@@ -705,6 +750,15 @@ export function CounterView({
             ) : (
               <form
                 onSubmit={(event) => void handleRecordSale(event)}
+                onKeyDown={(event) => {
+                  // Guard against USB barcode scanner double-Enter / CR+LF jitter right after selection.
+                  if (
+                    event.key === 'Enter' &&
+                    Date.now() - lastProductSelectAtRef.current < 300
+                  ) {
+                    event.preventDefault();
+                  }
+                }}
                 className="calculator-form"
               >
                 <div className="selected-header">
@@ -780,10 +834,10 @@ export function CounterView({
                         }`}
                         onClick={() => {
                           setWeightMode('grams');
-                          window.setTimeout(() => {
-                            valueInputRef.current?.focus();
-                            valueInputRef.current?.select();
-                          }, 10);
+                          scheduleFocus(() => valueInputRef.current, {
+                            select: true,
+                            delayMs: 10,
+                          });
                         }}
                       >
                         Por gramos (pesa)
@@ -799,10 +853,10 @@ export function CounterView({
                         }`}
                         onClick={() => {
                           setWeightMode('reverse_clp');
-                          window.setTimeout(() => {
-                            valueInputRef.current?.focus();
-                            valueInputRef.current?.select();
-                          }, 10);
+                          scheduleFocus(() => valueInputRef.current, {
+                            select: true,
+                            delayMs: 10,
+                          });
                         }}
                       >
                         Por monto ($)
@@ -819,11 +873,14 @@ export function CounterView({
                           id="grams-input"
                           type="text"
                           inputMode="numeric"
+                          maxLength={6}
                           className="input input--xl input--numeric"
                           value={gramsInput}
                           onChange={(event) =>
                             setGramsInput(
-                              event.target.value.replace(/[^\d]/g, '')
+                              event.target.value
+                                .replace(/[^\d]/g, '')
+                                .slice(0, 6)
                             )
                           }
                           placeholder="Ej: 450"
@@ -864,11 +921,14 @@ export function CounterView({
                           id="reverse-clp-input"
                           type="text"
                           inputMode="numeric"
+                          maxLength={8}
                           className="input input--xl input--numeric"
                           value={reverseClpInput}
                           onChange={(event) =>
                             setReverseClpInput(
-                              event.target.value.replace(/[^\d]/g, '')
+                              event.target.value
+                                .replace(/[^\d]/g, '')
+                                .slice(0, 8)
                             )
                           }
                           placeholder="Ej: 1000"
@@ -916,11 +976,14 @@ export function CounterView({
                         id="quantity-input"
                         type="text"
                         inputMode="numeric"
+                        maxLength={5}
                         className="input input--xl input--numeric stepper-input"
                         value={quantityInput}
                         onChange={(event) =>
                           setQuantityInput(
-                            event.target.value.replace(/[^\d]/g, '')
+                            event.target.value
+                              .replace(/[^\d]/g, '')
+                              .slice(0, 5)
                           )
                         }
                         disabled={isSubmittingSale}

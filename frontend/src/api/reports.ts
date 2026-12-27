@@ -8,9 +8,10 @@ import type {
   CreateCashCloseResponse,
   StoreAnalyticsResponse,
 } from '../types/domain';
-import { apiRequest } from './client';
+import { ApiError, apiRequest } from './client';
 
 const BACKUP_TIMEOUT_MS = 20000;
+const BACKUP_DOWNLOAD_TIMEOUT_MS = 60000;
 
 export async function fetchCashClosePreview(
   signal?: AbortSignal
@@ -69,4 +70,78 @@ export async function createBackup(
     body: { operatorId },
     timeoutMs: BACKUP_TIMEOUT_MS,
   });
+}
+
+export async function downloadBackupFile(filename: string): Promise<void> {
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const timeoutId = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, BACKUP_DOWNLOAD_TIMEOUT_MS);
+
+  const encodedFilename = encodeURIComponent(filename);
+  const url = `/api/backups/${encodedFilename}/download`;
+
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      let message = 'No se pudo descargar el archivo de respaldo.';
+      try {
+        const rawText = await response.text();
+        if (rawText.trim() !== '') {
+          const parsed: unknown = JSON.parse(rawText);
+          if (
+            typeof parsed === 'object' &&
+            parsed !== null &&
+            'message' in parsed &&
+            typeof (parsed as { message?: unknown }).message === 'string'
+          ) {
+            message = (parsed as { message: string }).message;
+          }
+        }
+      } catch (parseError) {
+        console.warn('Error al leer mensaje de error de descarga:', parseError);
+      }
+      throw new ApiError(message, response.status);
+    }
+
+    const blob = await response.blob();
+    const objectUrl = window.URL.createObjectURL(blob);
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+    } finally {
+      window.setTimeout(() => {
+        window.URL.revokeObjectURL(objectUrl);
+      }, 1000);
+    }
+  } catch (error) {
+    if (error instanceof ApiError) {
+      throw error;
+    }
+    if (timedOut) {
+      throw new ApiError(
+        'La descarga del respaldo tardó demasiado. Intente nuevamente.',
+        null
+      );
+    }
+    throw new ApiError(
+      'No se pudo conectar con el servidor local para descargar el respaldo.',
+      null
+    );
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 }

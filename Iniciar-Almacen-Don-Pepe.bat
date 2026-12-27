@@ -5,6 +5,9 @@ chcp 65001 >nul
 title Almacen Don Pepe
 
 set "ROOT_DIR=%~dp0"
+if "%ROOT_DIR:~-1%"=="\" set "ROOT_DIR=%ROOT_DIR:~0,-1%"
+set "BACKEND_DIR=%ROOT_DIR%\backend"
+set "FRONTEND_DIST_DIR=%ROOT_DIR%\frontend\dist"
 set "PORT=3000"
 set "HEALTH_URL=http://127.0.0.1:%PORT%/api/health"
 set "APP_URL=http://localhost:%PORT%"
@@ -19,7 +22,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-if not exist "%ROOT_DIR%frontend\dist\index.html" (
+if not exist "%FRONTEND_DIST_DIR%\index.html" (
   echo.
   echo [ERROR] No se encontro la aplicacion compilada en "frontend\dist\index.html".
   echo Ejecute primero "npm run build" dentro de la carpeta "frontend".
@@ -37,7 +40,7 @@ if not errorlevel 1 (
 )
 
 echo Iniciando servidor local de Almacen Don Pepe en %APP_URL% ...
-start "Almacen Don Pepe - Servidor" /min /D "%ROOT_DIR%backend" cmd /c "set PORT=%PORT%&& node src\server.js || pause"
+start "Almacen Don Pepe - Servidor" /min /D "%BACKEND_DIR%" cmd /c ""node" "src\server.js" || pause"
 
 REM Esperar hasta 10 segundos a que el servidor responda en /api/health
 node -e "const url = process.argv[1]; const deadline = Date.now() + 10000; (async () => { while (Date.now() < deadline) { try { const r = await fetch(url, { signal: AbortSignal.timeout(1000) }); if (r.ok) { const d = await r.json(); if (d && d.status === 'ok' && d.database) process.exit(0); } } catch {} await new Promise((res) => setTimeout(res, 400)); } process.exit(1); })();" "%HEALTH_URL%" >nul 2>&1

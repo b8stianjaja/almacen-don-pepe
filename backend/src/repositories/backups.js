@@ -1,5 +1,6 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   statSync,
@@ -9,7 +10,7 @@ import { HttpError } from '../utils/http.js';
 import { formatStoreBackupTimestamp } from '../utils/validation.js';
 import { assertActiveOperator } from './operators.js';
 
-const GENERATED_BACKUP_FILENAME_PATTERN = /^store-\d{8}-\d{6}(?:-\d+)?\.db$/;
+export const BACKUP_FILENAME_PATTERN = /^store-\d{8}-\d{6}(?:-\d+)?\.db$/;
 const MAX_SAME_SECOND_ATTEMPTS = 100;
 
 function resolveSafeChildPath(baseDir, filename) {
@@ -33,7 +34,7 @@ function buildUniqueBackupTarget(backupsDir, referenceDate) {
     const suffix = attempt === 0 ? '' : `-${attempt}`;
     const filename = `store-${stamp}${suffix}.db`;
 
-    if (!GENERATED_BACKUP_FILENAME_PATTERN.test(filename)) {
+    if (!BACKUP_FILENAME_PATTERN.test(filename)) {
       throw new HttpError(500, 'No se pudo generar un nombre de respaldo válido.');
     }
 
@@ -113,7 +114,7 @@ export function listDatabaseBackups(backupsDir) {
     }
 
     const name = entry.name;
-    if (!name.toLowerCase().endsWith('.db')) {
+    if (!BACKUP_FILENAME_PATTERN.test(name)) {
       continue;
     }
 
@@ -144,4 +145,57 @@ export function listDatabaseBackups(backupsDir) {
     sizeBytes,
     createdAt,
   }));
+}
+
+/**
+ * Validates and resolves a downloadable backup file inside backupsDir.
+ * Enforces strict store-YYYYMMDD-HHMMSS*.db naming and blocks path traversal or symlinks.
+ */
+export function resolveDownloadableBackup(backupsDir, rawFilename) {
+  if (
+    typeof rawFilename !== 'string' ||
+    rawFilename.includes('\0') ||
+    rawFilename.includes('/') ||
+    rawFilename.includes('\\') ||
+    !BACKUP_FILENAME_PATTERN.test(rawFilename)
+  ) {
+    throw new HttpError(
+      400,
+      'El nombre del archivo de respaldo no es válido.'
+    );
+  }
+
+  const fullPath = resolveSafeChildPath(backupsDir, rawFilename);
+
+  let stats;
+  try {
+    stats = lstatSync(fullPath);
+  } catch (error) {
+    if (
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === 'ENOENT'
+    ) {
+      throw new HttpError(404, `No se encontró el respaldo "${rawFilename}".`);
+    }
+    console.error('[backups] Failed to stat backup file:', error);
+    throw new HttpError(
+      500,
+      'No se pudo acceder al archivo de respaldo solicitado.'
+    );
+  }
+
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    throw new HttpError(
+      400,
+      'El archivo de respaldo solicitado no es válido.'
+    );
+  }
+
+  return {
+    filename: rawFilename,
+    fullPath,
+    sizeBytes: Number(stats.size),
+  };
 }

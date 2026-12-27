@@ -128,7 +128,8 @@ export function checkDatabaseHealth() {
 }
 
 /**
- * Closes the active SQLite connection safely. Idempotent across multiple calls.
+ * Checkpoints WAL cleanly and closes the active SQLite connection safely.
+ * Idempotent across multiple calls.
  */
 export function closeDatabase() {
   if (dbInstance === null) {
@@ -137,5 +138,10 @@ export function closeDatabase() {
 
   const database = dbInstance;
   dbInstance = null;
+  try {
+    database.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  } catch (error) {
+    console.error('[db] WAL checkpoint failed during close:', error);
+  }
   database.close();
 }
