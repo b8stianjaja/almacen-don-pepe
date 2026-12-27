@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Local SQLite database, WAL/SHM files, and backups
+data/*.db*
+data/backups/
+data/*.bak
+data/*.backup
+*.bak
+*.backup
+
+# Frontend build output
+frontend/dist/
+
+# Environment and logs
+.env
+.env.*
+*.log
+npm-debug.log*
+
+# OS and editor clutter
+.DS_Store
+Thumbs.db
