@@ -1,6 +1,10 @@
 import { withImmediateTransaction } from '../db.js';
 import { HttpError } from '../utils/http.js';
-import { PRODUCT_CATEGORIES } from '../utils/validation.js';
+import {
+  normalizeSearchText,
+  PRODUCT_CATEGORIES,
+} from '../utils/validation.js';
+import { assertActiveOperator } from './operators.js';
 
 function mapProductRow(row) {
   return {
@@ -13,17 +17,14 @@ function mapProductRow(row) {
     costClp: Number(row.cost_clp),
     quickAccess: Number(row.quick_access) === 1,
     active: Number(row.active) === 1,
+    updatedByOperatorId:
+      row.updated_by_operator_id === null ||
+      row.updated_by_operator_id === undefined
+        ? null
+        : Number(row.updated_by_operator_id),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
   };
-}
-
-function normalizeSearchText(value) {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
 }
 
 function isUniqueBarcodeConstraintError(error) {
@@ -69,6 +70,7 @@ export function listProducts(
         cost_clp,
         quick_access,
         active,
+        updated_by_operator_id,
         created_at,
         updated_at
       FROM products
@@ -111,6 +113,7 @@ export function getProductById(db, id) {
         cost_clp,
         quick_access,
         active,
+        updated_by_operator_id,
         created_at,
         updated_at
       FROM products
@@ -136,6 +139,7 @@ export function getProductByBarcode(db, barcode) {
         cost_clp,
         quick_access,
         active,
+        updated_by_operator_id,
         created_at,
         updated_at
       FROM products
@@ -152,6 +156,10 @@ export function createProduct(db, input) {
 
   try {
     return withImmediateTransaction(db, () => {
+      if (input.operatorId !== null) {
+        assertActiveOperator(db, input.operatorId);
+      }
+
       const result = db
         .prepare(
           `
@@ -164,9 +172,10 @@ export function createProduct(db, input) {
             cost_clp,
             quick_access,
             active,
+            updated_by_operator_id,
             created_at,
             updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `
         )
         .run(
@@ -178,6 +187,7 @@ export function createProduct(db, input) {
           input.costClp,
           input.quickAccess,
           input.active,
+          input.operatorId,
           now,
           now
         );
@@ -205,6 +215,23 @@ export function updateProduct(db, id, input) {
         throw new HttpError(404, 'Producto no encontrado.');
       }
 
+      const priceOrCostChanged =
+        input.salePriceClp !== existing.salePriceClp ||
+        input.costClp !== existing.costClp;
+
+      if (priceOrCostChanged && input.operatorId === null) {
+        throw new HttpError(
+          401,
+          'Debe ingresar su PIN de operador para modificar el precio o costo de un producto.'
+        );
+      }
+
+      let nextUpdatedByOperatorId = existing.updatedByOperatorId;
+      if (input.operatorId !== null) {
+        const operator = assertActiveOperator(db, input.operatorId);
+        nextUpdatedByOperatorId = operator.id;
+      }
+
       db.prepare(
         `
         UPDATE products
@@ -217,6 +244,7 @@ export function updateProduct(db, id, input) {
           cost_clp = ?,
           quick_access = ?,
           active = ?,
+          updated_by_operator_id = ?,
           updated_at = ?
         WHERE id = ?
         `
@@ -229,6 +257,7 @@ export function updateProduct(db, id, input) {
         input.costClp,
         input.quickAccess,
         input.active,
+        nextUpdatedByOperatorId,
         now,
         id
       );
@@ -246,10 +275,16 @@ export function updateProduct(db, id, input) {
   }
 }
 
-export function updateProductPrice(db, id, { salePriceClp, costClp }) {
+export function updateProductPrice(
+  db,
+  id,
+  { salePriceClp, costClp, operatorId }
+) {
   const now = new Date().toISOString();
 
   return withImmediateTransaction(db, () => {
+    const operator = assertActiveOperator(db, operatorId);
+
     const existing = getProductById(db, id);
     if (!existing) {
       throw new HttpError(404, 'Producto no encontrado.');
@@ -260,10 +295,10 @@ export function updateProductPrice(db, id, { salePriceClp, costClp }) {
     db.prepare(
       `
       UPDATE products
-      SET sale_price_clp = ?, cost_clp = ?, updated_at = ?
+      SET sale_price_clp = ?, cost_clp = ?, updated_by_operator_id = ?, updated_at = ?
       WHERE id = ?
       `
-    ).run(salePriceClp, nextCostClp, now, id);
+    ).run(salePriceClp, nextCostClp, operator.id, now, id);
 
     return getProductById(db, id);
   });

@@ -1,3 +1,16 @@
+import { hashPin } from './utils/crypto.js';
+
+const INITIAL_OPERATORS = [
+  {
+    name: 'Don Pepe',
+    pin: '1111',
+  },
+  {
+    name: 'Caja',
+    pin: '2222',
+  },
+];
+
 const INITIAL_PRODUCTS = [
   {
     name: 'Pan marraqueta',
@@ -136,6 +149,44 @@ export function seedInitialProductsIfEmpty(db) {
 
     db.exec('COMMIT;');
     console.log(`[db] Seeded ${INITIAL_PRODUCTS.length} sample products.`);
+    return true;
+  } catch (error) {
+    db.exec('ROLLBACK;');
+    throw error;
+  }
+}
+
+/**
+ * Seeds default operators (Don Pepe and Caja) with hashed PINs only if the operators table is empty.
+ * @param {import('node:sqlite').DatabaseSync} db
+ */
+export function seedInitialOperatorsIfEmpty(db) {
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const countRow = db
+      .prepare('SELECT COUNT(*) AS count FROM operators')
+      .get();
+    if (Number(countRow?.count ?? 0) > 0) {
+      db.exec('COMMIT;');
+      return false;
+    }
+
+    const now = new Date().toISOString();
+    const insertStmt = db.prepare(`
+      INSERT INTO operators (
+        name,
+        pin_hash,
+        active,
+        created_at
+      ) VALUES (?, ?, 1, ?)
+    `);
+
+    for (const operator of INITIAL_OPERATORS) {
+      insertStmt.run(operator.name, hashPin(operator.pin), now);
+    }
+
+    db.exec('COMMIT;');
+    console.log(`[db] Seeded ${INITIAL_OPERATORS.length} sample operators.`);
     return true;
   } catch (error) {
     db.exec('ROLLBACK;');

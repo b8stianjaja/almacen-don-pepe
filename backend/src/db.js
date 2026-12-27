@@ -2,7 +2,10 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from './migrations.js';
-import { seedInitialProductsIfEmpty } from './seed.js';
+import {
+  seedInitialOperatorsIfEmpty,
+  seedInitialProductsIfEmpty,
+} from './seed.js';
 
 let dbInstance = null;
 
@@ -30,6 +33,7 @@ export function initializeDatabase(dbPath, busyTimeoutMs) {
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
     runMigrations(database);
     seedInitialProductsIfEmpty(database);
+    seedInitialOperatorsIfEmpty(database);
   } catch (error) {
     database.close();
     throw error;

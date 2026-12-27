@@ -17,9 +17,19 @@ export const PRICING_MODES = Object.freeze([
 
 export const PAYMENT_METHODS = Object.freeze(['cash', 'fiado']);
 
+export const FIADO_ENTRY_TYPES = Object.freeze([
+  'charge',
+  'payment',
+  'adjustment',
+]);
+
 export const STORE_TIME_ZONE = 'America/Santiago';
 
 const MAX_PRODUCT_NAME_LENGTH = 120;
+const MAX_CUSTOMER_NAME_LENGTH = 120;
+const MAX_CUSTOMER_NOTE_LENGTH = 200;
+const MAX_CUSTOMER_PHONE_LENGTH = 40;
+const MAX_LEDGER_NOTE_LENGTH = 240;
 const MAX_BARCODE_LENGTH = 64;
 const MAX_CLP_AMOUNT = 100_000_000;
 const MAX_GRAMS = 500_000;
@@ -27,6 +37,16 @@ const MAX_QUANTITY = 10_000;
 const MIN_CHILEAN_COIN_CLP = 10;
 const CHILEAN_ROUND_UP_THRESHOLD = 6;
 const GRAMS_PER_KILO = 1000;
+const MS_PER_DAY = 86_400_000;
+const PIN_PATTERN = /^\d{4}$/;
+
+export function normalizeSearchText(value) {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
 
 export function isWeightedPricingMode(pricingMode) {
   return pricingMode === 'weight_g' || pricingMode === 'pan';
@@ -216,6 +236,14 @@ export function validateProductPayload(body) {
     body.quickAccess === undefined ? false : Boolean(body.quickAccess);
   const active = body.active === undefined ? true : Boolean(body.active);
 
+  let operatorId = null;
+  if (body.operatorId !== undefined && body.operatorId !== null) {
+    operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+      min: 1,
+      max: Number.MAX_SAFE_INTEGER,
+    });
+  }
+
   return {
     name,
     barcode,
@@ -225,10 +253,16 @@ export function validateProductPayload(body) {
     costClp,
     quickAccess: quickAccess ? 1 : 0,
     active: active ? 1 : 0,
+    operatorId,
   };
 }
 
 export function validatePricePatchPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
   const salePriceClp = parseStrictInteger(
     body.salePriceClp,
     'El precio de venta (CLP)',
@@ -243,7 +277,7 @@ export function validatePricePatchPayload(body) {
     });
   }
 
-  return { salePriceClp, costClp };
+  return { salePriceClp, costClp, operatorId };
 }
 
 export function validateStatusPatchPayload(body) {
@@ -253,7 +287,166 @@ export function validateStatusPatchPayload(body) {
   return { active: body.active ? 1 : 0 };
 }
 
+export function validateVerifyPinPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  if (typeof body.pin !== 'string' || !PIN_PATTERN.test(body.pin.trim())) {
+    throw new HttpError(400, 'El PIN debe tener exactamente 4 dígitos.');
+  }
+
+  return {
+    operatorId,
+    pin: body.pin.trim(),
+  };
+}
+
+function normalizeOptionalText(rawValue, fieldLabel, maxLength) {
+  if (rawValue === undefined || rawValue === null) {
+    return null;
+  }
+  if (typeof rawValue !== 'string') {
+    throw new HttpError(400, `${fieldLabel} debe ser texto.`);
+  }
+  const trimmed = rawValue.trim();
+  if (trimmed === '') {
+    return null;
+  }
+  if (trimmed.length > maxLength) {
+    throw new HttpError(
+      400,
+      `${fieldLabel} no puede superar los ${maxLength} caracteres.`
+    );
+  }
+  return trimmed;
+}
+
+export function validateFiadoCustomerPayload(body) {
+  if (typeof body.name !== 'string') {
+    throw new HttpError(400, 'El nombre del vecino es obligatorio.');
+  }
+
+  const name = body.name.trim();
+  if (name.length === 0) {
+    throw new HttpError(400, 'El nombre del vecino no puede estar vacío.');
+  }
+  if (name.length > MAX_CUSTOMER_NAME_LENGTH) {
+    throw new HttpError(
+      400,
+      `El nombre del vecino no puede superar los ${MAX_CUSTOMER_NAME_LENGTH} caracteres.`
+    );
+  }
+
+  const nicknameOrNote = normalizeOptionalText(
+    body.nicknameOrNote,
+    'El apodo o referencia',
+    MAX_CUSTOMER_NOTE_LENGTH
+  );
+
+  const phone = normalizeOptionalText(
+    body.phone,
+    'El teléfono',
+    MAX_CUSTOMER_PHONE_LENGTH
+  );
+
+  let creditLimitClp = null;
+  if (body.creditLimitClp !== undefined && body.creditLimitClp !== null) {
+    creditLimitClp = parseStrictInteger(
+      body.creditLimitClp,
+      'El tope referencial (CLP)',
+      { min: 1, max: MAX_CLP_AMOUNT }
+    );
+  }
+
+  const active = body.active === undefined ? true : Boolean(body.active);
+
+  return {
+    name,
+    nicknameOrNote,
+    phone,
+    creditLimitClp,
+    active: active ? 1 : 0,
+  };
+}
+
+export function validateFiadoEntryPayload(body) {
+  const customerId = parseStrictInteger(body.customerId, 'El vecino', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  if (body.entryType === 'charge') {
+    throw new HttpError(
+      400,
+      'Los cargos por venta deben registrarse desde el mostrador rápido.'
+    );
+  }
+
+  if (body.entryType !== 'payment' && body.entryType !== 'adjustment') {
+    throw new HttpError(
+      400,
+      'El tipo de movimiento no es válido. Use abono (payment) o ajuste (adjustment).'
+    );
+  }
+
+  let amountClp;
+  if (body.entryType === 'payment') {
+    amountClp = parseStrictInteger(body.amountClp, 'El monto del abono (CLP)', {
+      min: 1,
+      max: MAX_CLP_AMOUNT,
+    });
+  } else {
+    amountClp = parseStrictInteger(
+      body.amountClp,
+      'El monto del ajuste (CLP)',
+      {
+        min: -MAX_CLP_AMOUNT,
+        max: MAX_CLP_AMOUNT,
+      }
+    );
+    if (amountClp === 0) {
+      throw new HttpError(
+        400,
+        'El monto del ajuste debe ser distinto de $0.'
+      );
+    }
+  }
+
+  const note = normalizeOptionalText(
+    body.note,
+    'La nota o motivo',
+    MAX_LEDGER_NOTE_LENGTH
+  );
+
+  if (body.entryType === 'adjustment' && note === null) {
+    throw new HttpError(
+      400,
+      'Debe ingresar un motivo claro para registrar un ajuste compensatorio.'
+    );
+  }
+
+  return {
+    customerId,
+    operatorId,
+    entryType: body.entryType,
+    amountClp,
+    note,
+  };
+}
+
 export function validateSalePayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
   const productId = parseStrictInteger(body.productId, 'El producto', {
     min: 1,
     max: Number.MAX_SAFE_INTEGER,
@@ -267,6 +460,25 @@ export function validateSalePayload(body) {
     throw new HttpError(
       400,
       'El medio de pago no es válido. Use efectivo (cash) o fiado.'
+    );
+  }
+
+  let customerId = null;
+  if (paymentMethod === 'fiado') {
+    if (body.customerId === undefined || body.customerId === null) {
+      throw new HttpError(
+        400,
+        'Debe seleccionar un vecino para registrar una venta fiada.'
+      );
+    }
+    customerId = parseStrictInteger(body.customerId, 'El vecino', {
+      min: 1,
+      max: Number.MAX_SAFE_INTEGER,
+    });
+  } else if (body.customerId !== undefined && body.customerId !== null) {
+    throw new HttpError(
+      400,
+      'No corresponde asociar un vecino a una venta en efectivo.'
     );
   }
 
@@ -306,8 +518,10 @@ export function validateSalePayload(body) {
     : null;
 
   return {
+    operatorId,
     productId,
     paymentMethod,
+    customerId,
     quantity,
     grams,
     requestedClp,
@@ -408,4 +622,30 @@ export function getStoreDayUtcBounds(
     startUtcIso: startUtc.toISOString(),
     endUtcIso: endUtc.toISOString(),
   };
+}
+
+/**
+ * Computes whole calendar days elapsed between an ISO timestamp and referenceDate in store local time.
+ * @param {string} fromIso
+ * @param {Date} [referenceDate]
+ * @param {string} [timeZone]
+ * @returns {number}
+ */
+export function computeStoreCalendarDaysBetween(
+  fromIso,
+  referenceDate = new Date(),
+  timeZone = STORE_TIME_ZONE
+) {
+  const fromDate = new Date(fromIso);
+  if (Number.isNaN(fromDate.getTime())) {
+    return 0;
+  }
+
+  const fromParts = getZonedDateParts(fromDate, timeZone);
+  const refParts = getZonedDateParts(referenceDate, timeZone);
+
+  const fromDayUtc = Date.UTC(fromParts.year, fromParts.month - 1, fromParts.day);
+  const refDayUtc = Date.UTC(refParts.year, refParts.month - 1, refParts.day);
+
+  return Math.max(0, Math.round((refDayUtc - fromDayUtc) / MS_PER_DAY));
 }

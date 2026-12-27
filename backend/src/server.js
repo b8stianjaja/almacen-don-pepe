@@ -7,6 +7,20 @@ import {
   initializeDatabase,
 } from './db.js';
 import {
+  createFiadoCustomer,
+  createFiadoEntry,
+  deleteFiadoCustomer,
+  getFiadoCustomerById,
+  getFiadoCustomerLedger,
+  listFiadoCustomers,
+  updateFiadoCustomer,
+  updateFiadoCustomerStatus,
+} from './repositories/fiado.js';
+import {
+  listActiveOperators,
+  verifyOperatorPin,
+} from './repositories/operators.js';
+import {
   createProduct,
   deleteProduct,
   getProductByBarcode,
@@ -28,10 +42,13 @@ import {
 } from './utils/http.js';
 import {
   normalizeBarcode,
+  validateFiadoCustomerPayload,
+  validateFiadoEntryPayload,
   validatePricePatchPayload,
   validateProductPayload,
   validateSalePayload,
   validateStatusPatchPayload,
+  validateVerifyPinPayload,
 } from './utils/validation.js';
 
 const EXPECTED_JOURNAL_MODE = 'wal';
@@ -237,8 +254,8 @@ async function handleSalesRoutes(req, res, parsedUrl) {
 
     const body = await readJsonBody(req);
     const input = validateSalePayload(body);
-    const sale = recordQuickSale(db, input);
-    sendJson(res, 201, { sale });
+    const result = recordQuickSale(db, input);
+    sendJson(res, 201, result);
     return;
   }
 
@@ -262,6 +279,153 @@ async function handleSalesRoutes(req, res, parsedUrl) {
   throw new HttpError(404, 'Ruta no encontrada.');
 }
 
+async function handleOperatorsRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/operators') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+
+    const operators = listActiveOperators(db);
+    sendJson(res, 200, { operators });
+    return;
+  }
+
+  if (pathname === '/api/operators/verify-pin') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const input = validateVerifyPinPayload(body);
+    const operator = verifyOperatorPin(db, input);
+    sendJson(res, 200, { operator });
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleFiadoRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  // /api/fiado/customers
+  if (pathname === '/api/fiado/customers') {
+    if (req.method === 'GET') {
+      const query = parsedUrl.searchParams.get('q') ?? '';
+      const includeInactive =
+        parsedUrl.searchParams.get('includeInactive') === 'true';
+
+      const customers = listFiadoCustomers(db, { query, includeInactive });
+      sendJson(res, 200, { customers });
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const input = validateFiadoCustomerPayload(body);
+      const customer = createFiadoCustomer(db, input);
+      sendJson(res, 201, { customer });
+      return;
+    }
+
+    sendMethodNotAllowed(res, ['GET', 'POST']);
+    return;
+  }
+
+  // /api/fiado/customers/:id/ledger (strictly read-only here; append via /api/fiado/entries)
+  const ledgerMatch = pathname.match(/^\/api\/fiado\/customers\/([^/]+)\/ledger$/);
+  if (ledgerMatch) {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+
+    const customerId = parsePositiveIntParam(
+      ledgerMatch[1],
+      'identificador de vecino'
+    );
+    const result = getFiadoCustomerLedger(db, customerId);
+    sendJson(res, 200, result);
+    return;
+  }
+
+  // /api/fiado/customers/:id/status
+  const statusMatch = pathname.match(/^\/api\/fiado\/customers\/([^/]+)\/status$/);
+  if (statusMatch) {
+    if (req.method !== 'PATCH') {
+      sendMethodNotAllowed(res, ['PATCH']);
+      return;
+    }
+
+    const customerId = parsePositiveIntParam(
+      statusMatch[1],
+      'identificador de vecino'
+    );
+    const body = await readJsonBody(req);
+    const input = validateStatusPatchPayload(body);
+    const customer = updateFiadoCustomerStatus(db, customerId, input);
+    sendJson(res, 200, { customer });
+    return;
+  }
+
+  // /api/fiado/customers/:id
+  const customerIdMatch = pathname.match(/^\/api\/fiado\/customers\/([^/]+)$/);
+  if (customerIdMatch) {
+    const customerId = parsePositiveIntParam(
+      customerIdMatch[1],
+      'identificador de vecino'
+    );
+
+    if (req.method === 'GET') {
+      const customer = getFiadoCustomerById(db, customerId);
+      if (!customer) {
+        throw new HttpError(404, 'Vecino no encontrado.');
+      }
+      sendJson(res, 200, { customer });
+      return;
+    }
+
+    if (req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      const input = validateFiadoCustomerPayload(body);
+      const customer = updateFiadoCustomer(db, customerId, input);
+      sendJson(res, 200, { customer });
+      return;
+    }
+
+    if (req.method === 'DELETE') {
+      const result = deleteFiadoCustomer(db, customerId);
+      sendJson(res, 200, result);
+      return;
+    }
+
+    sendMethodNotAllowed(res, ['GET', 'PUT', 'DELETE']);
+    return;
+  }
+
+  // /api/fiado/entries (append-only: POST only)
+  if (pathname === '/api/fiado/entries') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const input = validateFiadoEntryPayload(body);
+    const result = createFiadoEntry(db, input);
+    sendJson(res, 201, result);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
 async function routeRequest(req, res) {
   let parsedUrl;
   try {
@@ -275,6 +439,16 @@ async function routeRequest(req, res) {
 
   if (pathname === '/api/health') {
     handleHealthRequest(req, res);
+    return;
+  }
+
+  if (pathname === '/api/operators' || pathname.startsWith('/api/operators/')) {
+    await handleOperatorsRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (pathname === '/api/fiado' || pathname.startsWith('/api/fiado/')) {
+    await handleFiadoRoutes(req, res, parsedUrl);
     return;
   }
 

@@ -50,6 +50,77 @@ const MIGRATIONS = [
         ON sales_log (product_id);
     `,
   },
+  {
+    version: 2,
+    name: '002_operators_and_fiado_ledger',
+    sql: `
+      CREATE TABLE IF NOT EXISTS operators (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (length(trim(name)) > 0),
+        pin_hash TEXT NOT NULL CHECK (length(trim(pin_hash)) > 0),
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS fiado_customers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        nickname_or_note TEXT,
+        phone TEXT,
+        credit_limit_clp INTEGER CHECK (credit_limit_clp IS NULL OR credit_limit_clp > 0),
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_fiado_customers_active_name
+        ON fiado_customers (active, name);
+
+      CREATE TABLE IF NOT EXISTS fiado_ledger (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        customer_id INTEGER NOT NULL REFERENCES fiado_customers(id) ON DELETE RESTRICT,
+        entry_type TEXT NOT NULL CHECK (entry_type IN ('charge', 'payment', 'adjustment')),
+        amount_clp INTEGER NOT NULL,
+        sale_id INTEGER UNIQUE REFERENCES sales_log(id) ON DELETE RESTRICT,
+        operator_id INTEGER NOT NULL REFERENCES operators(id) ON DELETE RESTRICT,
+        note TEXT,
+        created_at TEXT NOT NULL,
+        CHECK (
+          (entry_type = 'charge' AND amount_clp > 0)
+          OR
+          (entry_type = 'payment' AND amount_clp < 0)
+          OR
+          (entry_type = 'adjustment' AND amount_clp != 0 AND note IS NOT NULL AND length(trim(note)) > 0)
+        )
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_fiado_ledger_customer_created
+        ON fiado_ledger (customer_id, created_at, id);
+
+      CREATE INDEX IF NOT EXISTS idx_fiado_ledger_operator_id
+        ON fiado_ledger (operator_id);
+
+      CREATE TRIGGER IF NOT EXISTS trg_fiado_ledger_prevent_update
+      BEFORE UPDATE ON fiado_ledger
+      BEGIN
+        SELECT RAISE(ABORT, 'fiado_ledger is append-only: updates are forbidden');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_fiado_ledger_prevent_delete
+      BEFORE DELETE ON fiado_ledger
+      BEGIN
+        SELECT RAISE(ABORT, 'fiado_ledger is append-only: deletes are forbidden');
+      END;
+
+      ALTER TABLE sales_log
+        ADD COLUMN operator_id INTEGER REFERENCES operators(id) ON DELETE RESTRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_sales_log_operator_id
+        ON sales_log (operator_id);
+
+      ALTER TABLE products
+        ADD COLUMN updated_by_operator_id INTEGER REFERENCES operators(id) ON DELETE RESTRICT;
+    `,
+  },
 ];
 
 /**
