@@ -4,11 +4,14 @@ export class HttpError extends Error {
   /**
    * @param {number} statusCode
    * @param {string} message Chilean Spanish user-facing error message
+   * @param {{ code?: string | null, details?: Record<string, unknown> | null }} [options]
    */
-  constructor(statusCode, message) {
+  constructor(statusCode, message, options = {}) {
     super(message);
     this.name = 'HttpError';
     this.statusCode = statusCode;
+    this.code = options.code ?? null;
+    this.details = options.details ?? null;
   }
 }
 

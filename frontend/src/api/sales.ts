@@ -1,5 +1,7 @@
 import { apiRequest } from './client';
 import type {
+  CheckoutPayload,
+  CheckoutResponse,
   CreateSalePayload,
   CreateSaleResponse,
   RecentSalesResponse,
@@ -14,8 +16,17 @@ export async function createQuickSale(
   });
 }
 
+export async function createCartCheckout(
+  payload: CheckoutPayload
+): Promise<CheckoutResponse> {
+  return apiRequest<CheckoutResponse>('/api/sales/checkout', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
 export async function fetchRecentSales(
-  limit = 12,
+  limit = 20,
   signal?: AbortSignal
 ): Promise<RecentSalesResponse> {
   return apiRequest<RecentSalesResponse>(`/api/sales/recent?limit=${limit}`, {

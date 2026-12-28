@@ -2,11 +2,22 @@ const DEFAULT_TIMEOUT_MS = 8000;
 
 export class ApiError extends Error {
   readonly status: number | null;
+  readonly code: string | null;
+  readonly details: Record<string, unknown> | null;
 
-  constructor(message: string, status: number | null) {
+  constructor(
+    message: string,
+    status: number | null,
+    options: {
+      code?: string | null;
+      details?: Record<string, unknown> | null;
+    } = {}
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.code = options.code ?? null;
+    this.details = options.details ?? null;
   }
 }
 
@@ -27,6 +38,24 @@ function extractMessage(payload: unknown): string | null {
     return (payload as { message: string }).message;
   }
   return null;
+}
+
+function extractErrorMeta(payload: unknown): {
+  code: string | null;
+  details: Record<string, unknown> | null;
+} {
+  if (typeof payload !== 'object' || payload === null) {
+    return { code: null, details: null };
+  }
+  const obj = payload as { code?: unknown; details?: unknown };
+  const code = typeof obj.code === 'string' ? obj.code : null;
+  const details =
+    typeof obj.details === 'object' &&
+    obj.details !== null &&
+    !Array.isArray(obj.details)
+      ? (obj.details as Record<string, unknown>)
+      : null;
+  return { code, details };
 }
 
 export async function apiRequest<T>(
@@ -92,7 +121,11 @@ export async function apiRequest<T>(
     if (!response.ok) {
       const serverMessage = extractMessage(parsed);
       if (serverMessage) {
-        throw new ApiError(serverMessage, response.status);
+        throw new ApiError(
+          serverMessage,
+          response.status,
+          extractErrorMeta(parsed)
+        );
       }
       throw new ApiError(
         'Sin conexión con el servidor local. Verifique que el servicio esté encendido.',

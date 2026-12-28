@@ -123,6 +123,46 @@ export interface CreateMiscSalePayload {
 
 export type CreateSalePayload = CreateCatalogSalePayload | CreateMiscSalePayload;
 
+export interface CheckoutCatalogItemPayload {
+  isMisc?: false;
+  productId: number;
+  quantity?: number;
+  grams?: number;
+  requestedClp?: number;
+}
+
+export interface CheckoutMiscItemPayload {
+  isMisc: true;
+  amountClp: number;
+  miscDescription?: string | null;
+}
+
+export type CheckoutItemPayload =
+  | CheckoutCatalogItemPayload
+  | CheckoutMiscItemPayload;
+
+export interface CheckoutPayload {
+  operatorId: number;
+  paymentMethod: PaymentMethod;
+  customerId?: number | null;
+  confirmOverLimit?: boolean;
+  items: CheckoutItemPayload[];
+}
+
+export interface UpdatedProductStock {
+  productId: number;
+  stockAmount: number;
+}
+
+export interface OverCreditLimitDetails {
+  customerId: number;
+  customerName: string;
+  currentBalanceClp: number;
+  creditLimitClp: number;
+  cartTotalClp: number;
+  projectedBalanceClp: number;
+}
+
 export interface FiadoCustomer {
   id: number;
   name: string;
@@ -193,6 +233,15 @@ export interface CreateSaleResponse {
   fiadoEntry: FiadoLedgerEntry | null;
   customer: FiadoCustomer | null;
   productStockAmount?: number;
+}
+
+export interface CheckoutResponse {
+  sales: SaleRecord[];
+  totalClp: number;
+  itemCount: number;
+  fiadoEntry: FiadoLedgerEntry | null;
+  customer: FiadoCustomer | null;
+  updatedProductStocks: UpdatedProductStock[];
 }
 
 export interface PurchaseRecord {

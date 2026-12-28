@@ -41,15 +41,16 @@ const MAX_OPERATOR_NAME_LENGTH = 60;
 const MAX_CUSTOMER_NAME_LENGTH = 120;
 const MAX_CUSTOMER_NOTE_LENGTH = 200;
 const MAX_CUSTOMER_PHONE_LENGTH = 40;
-const MAX_LEDGER_NOTE_LENGTH = 240;
+export const MAX_LEDGER_NOTE_LENGTH = 240;
 const MAX_SUPPLIER_NAME_LENGTH = 120;
 const MAX_INVENTORY_NOTE_LENGTH = 240;
 const MAX_ADJUSTMENT_REASON_LENGTH = 200;
 const MAX_CASH_CLOSE_NOTE_LENGTH = 240;
 const MAX_BARCODE_LENGTH = 64;
-const MAX_CLP_AMOUNT = 100_000_000;
+export const MAX_CLP_AMOUNT = 100_000_000;
 const MAX_GRAMS = 500_000;
 const MAX_QUANTITY = 10_000;
+const MAX_CART_ITEMS = 100;
 const MAX_BULK_GRAMS = 5_000_000;
 export const MAX_BULK_QUANTITY = 100_000;
 const MIN_CHILEAN_COIN_CLP = 10;
@@ -612,20 +613,7 @@ export function validateFiadoEntryPayload(body) {
   };
 }
 
-export function validateSalePayload(body) {
-  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
-    min: 1,
-    max: Number.MAX_SAFE_INTEGER,
-  });
-
-  if (body.isMisc !== undefined && typeof body.isMisc !== 'boolean') {
-    throw new HttpError(
-      400,
-      'El campo "isMisc" debe ser verdadero o falso.'
-    );
-  }
-  const isMisc = body.isMisc === true;
-
+function validatePaymentAndCustomer(body) {
   const paymentMethod = body.paymentMethod ?? 'cash';
   if (
     typeof paymentMethod !== 'string' ||
@@ -656,38 +644,54 @@ export function validateSalePayload(body) {
     );
   }
 
+  return { paymentMethod, customerId };
+}
+
+function validateSaleLineItem(rawItem, labelPrefix = '') {
+  if (typeof rawItem !== 'object' || rawItem === null || Array.isArray(rawItem)) {
+    throw new HttpError(
+      400,
+      `${labelPrefix}Cada producto de la cuenta debe ser un objeto válido.`
+    );
+  }
+
+  if (rawItem.isMisc !== undefined && typeof rawItem.isMisc !== 'boolean') {
+    throw new HttpError(
+      400,
+      `${labelPrefix}El campo "isMisc" debe ser verdadero o falso.`
+    );
+  }
+  const isMisc = rawItem.isMisc === true;
+
   if (isMisc) {
     if (
-      (body.productId !== undefined && body.productId !== null) ||
-      (body.quantity !== undefined && body.quantity !== null) ||
-      (body.grams !== undefined && body.grams !== null) ||
-      (body.requestedClp !== undefined && body.requestedClp !== null)
+      (rawItem.productId !== undefined && rawItem.productId !== null) ||
+      (rawItem.quantity !== undefined && rawItem.quantity !== null) ||
+      (rawItem.grams !== undefined && rawItem.grams !== null) ||
+      (rawItem.requestedClp !== undefined && rawItem.requestedClp !== null)
     ) {
       throw new HttpError(
         400,
-        'Una venta de producto vario solo debe enviar monto en CLP y descripción opcional.'
+        `${labelPrefix}Una venta de producto vario solo debe enviar monto en CLP y descripción opcional.`
       );
     }
 
     const amountClp = parseStrictInteger(
-      body.amountClp,
-      'El monto del producto vario (CLP)',
+      rawItem.amountClp,
+      `${labelPrefix}El monto del producto vario (CLP)`,
       { min: 1, max: MAX_CLP_AMOUNT }
     );
 
     const miscDescription =
       normalizeOptionalText(
-        body.miscDescription,
-        'La descripción del producto vario',
+        rawItem.miscDescription,
+        `${labelPrefix}La descripción del producto vario`,
         MAX_MISC_DESCRIPTION_LENGTH
       ) ?? DEFAULT_MISC_SALE_NAME;
 
     return {
       isMisc: true,
-      operatorId,
       productId: null,
-      paymentMethod,
-      customerId,
       quantity: null,
       grams: null,
       requestedClp: null,
@@ -696,41 +700,46 @@ export function validateSalePayload(body) {
     };
   }
 
-  const productId = parseStrictInteger(body.productId, 'El producto', {
-    min: 1,
-    max: Number.MAX_SAFE_INTEGER,
-  });
+  const productId = parseStrictInteger(
+    rawItem.productId,
+    `${labelPrefix}El producto`,
+    {
+      min: 1,
+      max: Number.MAX_SAFE_INTEGER,
+    }
+  );
 
-  const hasQuantity = body.quantity !== undefined && body.quantity !== null;
-  const hasGrams = body.grams !== undefined && body.grams !== null;
+  const hasQuantity =
+    rawItem.quantity !== undefined && rawItem.quantity !== null;
+  const hasGrams = rawItem.grams !== undefined && rawItem.grams !== null;
   const hasRequestedClp =
-    body.requestedClp !== undefined && body.requestedClp !== null;
+    rawItem.requestedClp !== undefined && rawItem.requestedClp !== null;
 
   const providedCount =
     Number(hasQuantity) + Number(hasGrams) + Number(hasRequestedClp);
   if (providedCount !== 1) {
     throw new HttpError(
       400,
-      'Debe indicar exactamente uno de los siguientes valores: cantidad, gramos o monto en CLP.'
+      `${labelPrefix}Debe indicar exactamente uno de los siguientes valores: cantidad, gramos o monto en CLP.`
     );
   }
 
   const quantity = hasQuantity
-    ? parseStrictInteger(body.quantity, 'La cantidad', {
+    ? parseStrictInteger(rawItem.quantity, `${labelPrefix}La cantidad`, {
         min: 1,
         max: MAX_QUANTITY,
       })
     : null;
 
   const grams = hasGrams
-    ? parseStrictInteger(body.grams, 'El peso en gramos', {
+    ? parseStrictInteger(rawItem.grams, `${labelPrefix}El peso en gramos`, {
         min: 1,
         max: MAX_GRAMS,
       })
     : null;
 
   const requestedClp = hasRequestedClp
-    ? parseStrictInteger(body.requestedClp, 'El monto en CLP', {
+    ? parseStrictInteger(rawItem.requestedClp, `${labelPrefix}El monto en CLP`, {
         min: 1,
         max: MAX_CLP_AMOUNT,
       })
@@ -738,15 +747,75 @@ export function validateSalePayload(body) {
 
   return {
     isMisc: false,
-    operatorId,
     productId,
-    paymentMethod,
-    customerId,
     quantity,
     grams,
     requestedClp,
     amountClp: null,
     miscDescription: null,
+  };
+}
+
+export function validateSalePayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  const { paymentMethod, customerId } = validatePaymentAndCustomer(body);
+  const lineItem = validateSaleLineItem(body);
+
+  return {
+    ...lineItem,
+    operatorId,
+    paymentMethod,
+    customerId,
+  };
+}
+
+export function validateCheckoutPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  const { paymentMethod, customerId } = validatePaymentAndCustomer(body);
+
+  if (
+    body.confirmOverLimit !== undefined &&
+    typeof body.confirmOverLimit !== 'boolean'
+  ) {
+    throw new HttpError(
+      400,
+      'El campo "confirmOverLimit" debe ser verdadero o falso.'
+    );
+  }
+  const confirmOverLimit = body.confirmOverLimit === true;
+
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    throw new HttpError(
+      400,
+      'La cuenta debe incluir al menos un producto antes de cobrar.'
+    );
+  }
+
+  if (body.items.length > MAX_CART_ITEMS) {
+    throw new HttpError(
+      400,
+      `La cuenta no puede superar los ${MAX_CART_ITEMS} productos en un solo cobro.`
+    );
+  }
+
+  const items = body.items.map((rawItem, index) =>
+    validateSaleLineItem(rawItem, `Ítem #${index + 1}: `)
+  );
+
+  return {
+    operatorId,
+    paymentMethod,
+    customerId,
+    confirmOverLimit,
+    items,
   };
 }
 

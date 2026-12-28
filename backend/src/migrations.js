@@ -331,6 +331,17 @@ const MIGRATIONS = [
         ON sales_log (operator_id);
     `,
   },
+  {
+    version: 7,
+    name: '007_sales_log_fiado_ledger_link',
+    sql: `
+      ALTER TABLE sales_log
+        ADD COLUMN fiado_ledger_id INTEGER REFERENCES fiado_ledger(id) ON DELETE RESTRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_sales_log_fiado_ledger_id
+        ON sales_log (fiado_ledger_id);
+    `,
+  },
 ];
 
 /**

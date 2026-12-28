@@ -22,7 +22,7 @@ import { OperatorPinModal } from './components/OperatorPinModal';
 import { ReportsView } from './components/ReportsView';
 import { useToast } from './components/ToastContext';
 import type {
-  CreateSaleResponse,
+  CheckoutResponse,
   FiadoCustomer,
   Operator,
   Product,
@@ -133,7 +133,7 @@ export function App() {
         loadedCustomers,
       ] = await Promise.all([
         fetchProducts({ includeInactive: true, signal: controller.signal }),
-        fetchRecentSales(12, controller.signal),
+        fetchRecentSales(20, controller.signal),
         fetchOperators(controller.signal),
         fetchFiadoCustomers({
           includeInactive: true,
@@ -189,7 +189,7 @@ export function App() {
   const refreshRecentSales = useCallback(async () => {
     const seq = salesSeqRef.current + 1;
     salesSeqRef.current = seq;
-    const loadedRecentSales = await fetchRecentSales(12);
+    const loadedRecentSales = await fetchRecentSales(20);
     if (salesSeqRef.current === seq) {
       setRecentSales(loadedRecentSales);
     }
@@ -236,27 +236,35 @@ export function App() {
     });
   }, []);
 
-  const handleSaleRecorded = useCallback(
-    async (response: CreateSaleResponse) => {
-      const { sale, customer, productStockAmount } = response;
+  const handleCheckoutRecorded = useCallback(
+    async (response: CheckoutResponse) => {
+      const { sales, customer, updatedProductStocks } = response;
       const tasks: Array<Promise<void>> = [refreshRecentSales()];
 
-      if (sale.productId !== null) {
-        if (typeof productStockAmount === 'number') {
-          const targetProductId = sale.productId;
+      const hasCatalogSales = sales.some((sale) => sale.productId !== null);
+      if (hasCatalogSales) {
+        if (updatedProductStocks.length > 0) {
+          const stockByProductId = new Map<number, number>();
+          for (const entry of updatedProductStocks) {
+            stockByProductId.set(entry.productId, entry.stockAmount);
+          }
           setProducts((prev) =>
-            prev.map((item) =>
-              item.id === targetProductId
-                ? { ...item, stockAmount: productStockAmount }
-                : item
-            )
+            prev.map((item) => {
+              const updatedStock = stockByProductId.get(item.id);
+              return updatedStock !== undefined
+                ? { ...item, stockAmount: updatedStock }
+                : item;
+            })
           );
         } else {
           tasks.push(refreshProducts());
         }
       }
 
-      if (sale.paymentMethod === 'fiado') {
+      const isFiadoCheckout = sales.some(
+        (sale) => sale.paymentMethod === 'fiado'
+      );
+      if (isFiadoCheckout) {
         if (customer) {
           setFiadoCustomers((prev) => {
             const exists = prev.some((item) => item.id === customer.id);
@@ -534,7 +542,7 @@ export function App() {
             isLoadingData={isLoadingData}
             onRequestOperatorPin={handleRequestOperatorPin}
             onNavigateTab={setActiveTab}
-            onSaleRecorded={handleSaleRecorded}
+            onCheckoutRecorded={handleCheckoutRecorded}
           />
         ) : activeTab === 'inventory' ? (
           <InventoryView

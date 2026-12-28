@@ -63,6 +63,7 @@ import {
 } from './repositories/products.js';
 import {
   getRecentSalesSummary,
+  recordCartCheckout,
   recordQuickSale,
 } from './repositories/sales.js';
 import {
@@ -76,6 +77,7 @@ import {
   validateAnalyticsDays,
   validateBackupPayload,
   validateCashClosePayload,
+  validateCheckoutPayload,
   validateCreateOperatorPayload,
   validateFiadoCustomerPayload,
   validateFiadoEntryPayload,
@@ -323,6 +325,19 @@ async function handleSalesRoutes(req, res, parsedUrl) {
     const body = await readJsonBody(req);
     const input = validateSalePayload(body);
     const result = recordQuickSale(db, input);
+    sendJson(res, 201, result);
+    return;
+  }
+
+  if (pathname === '/api/sales/checkout') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const input = validateCheckoutPayload(body);
+    const result = recordCartCheckout(db, input);
     sendJson(res, 201, result);
     return;
   }
@@ -1053,10 +1068,17 @@ function handleRequest(req, res) {
   routeRequest(req, res).catch((error) => {
     if (error instanceof HttpError) {
       if (!res.headersSent) {
-        sendJson(res, error.statusCode, {
+        const payload = {
           status: 'error',
           message: error.message,
-        });
+        };
+        if (error.code !== null) {
+          payload.code = error.code;
+        }
+        if (error.details !== null) {
+          payload.details = error.details;
+        }
+        sendJson(res, error.statusCode, payload);
       }
       return;
     }
