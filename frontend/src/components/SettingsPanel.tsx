@@ -7,7 +7,10 @@ import {
 } from '../api/operators';
 import type { Operator } from '../types/domain';
 import { formatChileShortDateTime } from '../utils/format';
+import { useModalDialog } from '../utils/useModalDialog';
 import { ConfirmModal } from './ConfirmModal';
+import { PlusIcon } from './Icons';
+import { useToast } from './ToastContext';
 
 interface SettingsPanelProps {
   activeOperator: Operator | null;
@@ -28,11 +31,11 @@ export function SettingsPanel({
   onRequestOperatorPin,
   onOperatorsChanged,
 }: SettingsPanelProps) {
+  const { toastSuccess } = useToast();
   const [operators, setOperators] = useState<Operator[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   // Add / Edit modal state
@@ -52,6 +55,7 @@ export function SettingsPanel({
 
   const formSubmittingRef = useRef(false);
   const statusSubmittingRef = useRef(false);
+  const modalDialogRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
@@ -101,26 +105,28 @@ export function SettingsPanel({
   }, [loadAllOperators]);
 
   useEffect(() => {
-    if (!modalMode) {
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      nameInputRef.current?.focus();
-    }, 30);
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !formSubmittingRef.current) {
+    // Clear pending confirmations and close edit modal if operator locks or switches mid-flow.
+    setPendingStatusChange(null);
+    if (!activeOperator) {
+      if (!formSubmittingRef.current) {
         setModalMode(null);
       }
-    };
+    } else {
+      setFeedbackError((prev) => (prev && prev.includes('PIN') ? null : prev));
+    }
+  }, [activeOperator?.id, activeOperator]);
 
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [modalMode]);
+  const handleCloseOperatorModal = useCallback(() => {
+    setModalMode(null);
+  }, []);
+
+  useModalDialog({
+    open: modalMode !== null,
+    busy: isSavingForm,
+    onClose: handleCloseOperatorModal,
+    dialogRef: modalDialogRef,
+    initialFocusRef: nameInputRef,
+  });
 
   const activeCount = operators.filter((op) => op.active).length;
 
@@ -135,7 +141,6 @@ export function SettingsPanel({
 
   const handleOpenCreateModal = () => {
     setFeedbackError(null);
-    setFeedbackSuccess(null);
 
     if (
       !ensureActiveOperator(
@@ -156,7 +161,6 @@ export function SettingsPanel({
 
   const handleOpenEditModal = (operator: Operator) => {
     setFeedbackError(null);
-    setFeedbackSuccess(null);
 
     if (
       !ensureActiveOperator(
@@ -237,9 +241,9 @@ export function SettingsPanel({
           name: trimmedName,
           pin: formPin,
         });
-        await Promise.all([loadAllOperators(), onOperatorsChanged()]);
-        setFeedbackSuccess(
-          `Operador "${created.name}" creado correctamente. Ya puede ingresar con su PIN.`
+        toastSuccess(
+          'Operador creado',
+          `"${created.name}" ya puede ingresar con su PIN de 4 dígitos.`
         );
       } else {
         const wantsPinChange = formPin !== '';
@@ -249,17 +253,25 @@ export function SettingsPanel({
           ...(nameChanged ? { name: trimmedName } : {}),
           ...(wantsPinChange ? { pin: formPin } : {}),
         });
-        await Promise.all([loadAllOperators(), onOperatorsChanged()]);
         const detail =
           nameChanged && wantsPinChange
             ? 'Nombre y PIN actualizados'
             : wantsPinChange
               ? 'PIN actualizado'
               : 'Nombre actualizado';
-        setFeedbackSuccess(`${detail} para "${updated.name}".`);
+        toastSuccess(detail, `Cambios guardados para "${updated.name}".`);
       }
 
       setModalMode(null);
+
+      try {
+        await Promise.all([loadAllOperators(), onOperatorsChanged()]);
+      } catch (refreshError) {
+        console.error('Error al refrescar lista de operadores:', refreshError);
+        setFeedbackError(
+          'Los cambios quedaron guardados, pero no se pudo refrescar la lista. Presione Actualizar lista.'
+        );
+      }
     } catch (error) {
       console.error('Error al guardar operador:', error);
       setModalError(
@@ -275,7 +287,6 @@ export function SettingsPanel({
 
   const handleRequestStatusChange = (operator: Operator, nextActive: boolean) => {
     setFeedbackError(null);
-    setFeedbackSuccess(null);
 
     if (
       !ensureActiveOperator(
@@ -324,16 +335,29 @@ export function SettingsPanel({
       const deactivatedSelf =
         !updated.active && updated.id === activeOperator.id;
 
-      await Promise.all([loadAllOperators(), onOperatorsChanged()]);
-
-      setFeedbackSuccess(
-        updated.active
-          ? `Operador "${updated.name}" reactivado.`
-          : deactivatedSelf
-            ? `Operador "${updated.name}" desactivado. Se cerró el turno actual; ingrese el PIN de otro operador activo para continuar.`
-            : `Operador "${updated.name}" desactivado. Su historial de ventas y caja se mantiene intacto.`
-      );
+      if (updated.active) {
+        toastSuccess(
+          'Operador reactivado',
+          `"${updated.name}" puede volver a ingresar con su PIN.`
+        );
+      } else {
+        toastSuccess(
+          'Operador desactivado',
+          deactivatedSelf
+            ? `Se cerró el turno de "${updated.name}". Ingrese con otro operador activo.`
+            : `"${updated.name}" conserva todo su historial de ventas y caja.`
+        );
+      }
       setPendingStatusChange(null);
+
+      try {
+        await Promise.all([loadAllOperators(), onOperatorsChanged()]);
+      } catch (refreshError) {
+        console.error('Error al refrescar lista de operadores:', refreshError);
+        setFeedbackError(
+          'El cambio de estado se guardó, pero no se pudo refrescar la lista. Presione Actualizar lista.'
+        );
+      }
     } catch (error) {
       console.error('Error al cambiar estado del operador:', error);
       setFeedbackError(
@@ -386,7 +410,8 @@ export function SettingsPanel({
               className="btn btn--success"
               onClick={handleOpenCreateModal}
             >
-              + Nuevo operador
+              <PlusIcon size={16} />
+              <span>Nuevo operador</span>
             </button>
             <button
               type="button"
@@ -398,12 +423,6 @@ export function SettingsPanel({
             </button>
           </div>
         </div>
-
-        {feedbackSuccess && (
-          <div className="alert alert--success" role="status">
-            {feedbackSuccess}
-          </div>
-        )}
 
         {feedbackError && (
           <div className="alert alert--error" role="alert">
@@ -476,10 +495,14 @@ export function SettingsPanel({
                           >
                             Editar / Cambiar PIN
                           </button>
+                          <span
+                            className="row-actions-divider"
+                            aria-hidden="true"
+                          />
                           {operator.active ? (
                             <button
                               type="button"
-                              className="btn btn--danger btn--sm"
+                              className="btn btn--danger-outline btn--sm"
                               onClick={() =>
                                 handleRequestStatusChange(operator, false)
                               }
@@ -525,6 +548,7 @@ export function SettingsPanel({
           }}
         >
           <div
+            ref={modalDialogRef}
             className="modal-card modal-card--narrow"
             role="dialog"
             aria-modal="true"

@@ -10,6 +10,7 @@ import {
   formatSignedClp,
   parseDigitsToInt,
 } from '../utils/format';
+import { useModalDialog } from '../utils/useModalDialog';
 import { ConfirmModal } from './ConfirmModal';
 
 type EntryModalMode = 'payment' | 'adjustment';
@@ -42,6 +43,7 @@ export function FiadoEntryModal({
   const [isSaving, setIsSaving] = useState(false);
 
   const submittingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -56,27 +58,16 @@ export function FiadoEntryModal({
     setConfirmOpen(false);
     setIsSaving(false);
     submittingRef.current = false;
-
-    const timer = window.setTimeout(() => {
-      amountInputRef.current?.focus();
-    }, 30);
-    return () => window.clearTimeout(timer);
   }, [open, mode, customer?.id]);
 
-  useEffect(() => {
-    if (!open || confirmOpen) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submittingRef.current) {
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, confirmOpen, onClose]);
+  useModalDialog({
+    open: open && customer !== null && operator !== null,
+    busy: isSaving,
+    enableEscape: !confirmOpen,
+    onClose,
+    dialogRef,
+    initialFocusRef: amountInputRef,
+  });
 
   if (!open || !customer || !operator) {
     return null;
@@ -189,6 +180,7 @@ export function FiadoEntryModal({
         }}
       >
         <div
+          ref={dialogRef}
           className="modal-card"
           role="dialog"
           aria-modal="true"
@@ -306,10 +298,15 @@ export function FiadoEntryModal({
                   {customer.currentBalanceClp > 0 && (
                     <button
                       type="button"
-                      className="chip-btn chip-btn--active"
-                      onClick={() =>
-                        setAmountInput(String(customer.currentBalanceClp))
-                      }
+                      className={`chip-btn ${
+                        amountInput === String(customer.currentBalanceClp)
+                          ? 'chip-btn--active'
+                          : ''
+                      }`}
+                      onClick={() => {
+                        setAmountInput(String(customer.currentBalanceClp));
+                        setErrorMessage(null);
+                      }}
                       disabled={isSaving}
                     >
                       Abono total ({formatClp(customer.currentBalanceClp)})
@@ -319,8 +316,13 @@ export function FiadoEntryModal({
                     <button
                       key={preset}
                       type="button"
-                      className="chip-btn"
-                      onClick={() => setAmountInput(String(preset))}
+                      className={`chip-btn ${
+                        amountInput === String(preset) ? 'chip-btn--active' : ''
+                      }`}
+                      onClick={() => {
+                        setAmountInput(String(preset));
+                        setErrorMessage(null);
+                      }}
                       disabled={isSaving}
                     >
                       {formatClp(preset)}

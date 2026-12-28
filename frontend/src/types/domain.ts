@@ -71,7 +71,8 @@ export interface ProductPayload {
 
 export interface SaleRecord {
   id: number;
-  productId: number;
+  productId: number | null;
+  isMisc?: boolean;
   productName: string;
   pricingMode: PricingMode;
   unitSalePriceClp: number;
@@ -100,7 +101,8 @@ export interface RecentSalesResponse {
   sales: SaleRecord[];
 }
 
-export interface CreateSalePayload {
+export interface CreateCatalogSalePayload {
+  isMisc?: false;
   operatorId: number;
   productId: number;
   paymentMethod: PaymentMethod;
@@ -109,6 +111,17 @@ export interface CreateSalePayload {
   grams?: number;
   requestedClp?: number;
 }
+
+export interface CreateMiscSalePayload {
+  isMisc: true;
+  operatorId: number;
+  amountClp: number;
+  miscDescription?: string | null;
+  paymentMethod: PaymentMethod;
+  customerId?: number | null;
+}
+
+export type CreateSalePayload = CreateCatalogSalePayload | CreateMiscSalePayload;
 
 export interface FiadoCustomer {
   id: number;
@@ -330,6 +343,13 @@ export interface CategoryMarginEntry {
   grossMarginClp: number;
   trueMarginClp: number;
   trueMarginPct: number | null;
+  zeroCostSalesCount: number;
+  zeroCostRevenueClp: number;
+  catalogZeroCostSalesCount: number;
+  catalogZeroCostRevenueClp: number;
+  miscSalesCount: number;
+  miscRevenueClp: number;
+  zeroCostMermaCount: number;
 }
 
 export interface MarginTotals {
@@ -341,6 +361,13 @@ export interface MarginTotals {
   grossMarginClp: number;
   trueMarginClp: number;
   trueMarginPct: number | null;
+  zeroCostSalesCount: number;
+  zeroCostRevenueClp: number;
+  catalogZeroCostSalesCount: number;
+  catalogZeroCostRevenueClp: number;
+  miscSalesCount: number;
+  miscRevenueClp: number;
+  zeroCostMermaCount: number;
 }
 
 export interface TopSellerEntry {
@@ -366,6 +393,8 @@ export interface PriceCreepEntry {
   productName: string;
   category: ProductCategory;
   pricingMode: PricingMode;
+  currentSalePriceClp: number | null;
+  productActive: boolean;
   purchaseCount: number;
   earliestUnitCostClp: number;
   earliestPurchasedAt: string;
@@ -420,6 +449,7 @@ export interface StoreAnalyticsResponse {
   peakHours: PeakHourBucket[];
   busiestHour: PeakHourBucket | null;
   priceCreep: PriceCreepEntry[];
+  singlePurchaseProductCount: number;
   fiadoHealth: FiadoHealthSummary;
 }
 

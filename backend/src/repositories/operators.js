@@ -40,19 +40,11 @@ export function listOperators(db, { includeInactive = false } = {}) {
 }
 
 /**
- * Lists all active operators without ever exposing PIN hashes.
- * @param {import('node:sqlite').DatabaseSync} db
- */
-export function listActiveOperators(db) {
-  return listOperators(db, { includeInactive: false });
-}
-
-/**
  * Fetches a single operator by ID without exposing PIN hashes.
  * @param {import('node:sqlite').DatabaseSync} db
  * @param {number} operatorId
  */
-export function getOperatorById(db, operatorId) {
+function getOperatorById(db, operatorId) {
   const row = db
     .prepare(
       `

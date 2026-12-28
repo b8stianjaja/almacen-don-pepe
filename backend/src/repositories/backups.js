@@ -10,7 +10,7 @@ import { HttpError } from '../utils/http.js';
 import { formatStoreBackupTimestamp } from '../utils/validation.js';
 import { assertActiveOperator } from './operators.js';
 
-export const BACKUP_FILENAME_PATTERN = /^store-\d{8}-\d{6}(?:-\d+)?\.db$/;
+const BACKUP_FILENAME_PATTERN = /^store-\d{8}-\d{6}(?:-\d+)?\.db$/;
 const MAX_SAME_SECOND_ATTEMPTS = 100;
 
 function resolveSafeChildPath(baseDir, filename) {

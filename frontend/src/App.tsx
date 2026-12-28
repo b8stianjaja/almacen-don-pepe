@@ -7,17 +7,29 @@ import { fetchRecentSales } from './api/sales';
 import { CatalogView } from './components/CatalogView';
 import { CounterView } from './components/CounterView';
 import { FiadoView } from './components/FiadoView';
+import {
+  BookUserIcon,
+  BoxIcon,
+  BrandMarkIcon,
+  ChartBarIcon,
+  LockIcon,
+  ScaleIcon,
+  TagIcon,
+  UserSwitchIcon,
+} from './components/Icons';
 import { InventoryView } from './components/InventoryView';
 import { OperatorPinModal } from './components/OperatorPinModal';
 import { ReportsView } from './components/ReportsView';
+import { useToast } from './components/ToastContext';
 import type {
+  CreateSaleResponse,
   FiadoCustomer,
   Operator,
   Product,
   RecentSalesResponse,
 } from './types/domain';
 
-type ActiveTab = 'counter' | 'inventory' | 'fiado' | 'catalog' | 'reports';
+export type ActiveTab = 'counter' | 'inventory' | 'fiado' | 'catalog' | 'reports';
 
 type ConnectionState =
   | { status: 'loading' }
@@ -53,6 +65,7 @@ function writeStoredOperatorId(operatorId: number | null): void {
 }
 
 export function App() {
+  const { toastSuccess, toastInfo } = useToast();
   const [activeTab, setActiveTab] = useState<ActiveTab>('counter');
   const [connection, setConnection] = useState<ConnectionState>({
     status: 'loading',
@@ -73,6 +86,16 @@ export function App() {
 
   const controllerRef = useRef<AbortController | null>(null);
   const loadIdRef = useRef(0);
+  const productsSeqRef = useRef(0);
+  const salesSeqRef = useRef(0);
+  const customersSeqRef = useRef(0);
+  const operatorsSeqRef = useRef(0);
+  const lastHealthPingRef = useRef(0);
+  const connectionStatusRef = useRef<ConnectionState['status']>('loading');
+
+  useEffect(() => {
+    connectionStatusRef.current = connection.status;
+  }, [connection.status]);
 
   const loadWorkspaceData = useCallback(async () => {
     controllerRef.current?.abort();
@@ -155,24 +178,41 @@ export function App() {
   }, []);
 
   const refreshProducts = useCallback(async () => {
+    const seq = productsSeqRef.current + 1;
+    productsSeqRef.current = seq;
     const loadedProducts = await fetchProducts({ includeInactive: true });
-    setProducts(loadedProducts);
+    if (productsSeqRef.current === seq) {
+      setProducts(loadedProducts);
+    }
   }, []);
 
   const refreshRecentSales = useCallback(async () => {
+    const seq = salesSeqRef.current + 1;
+    salesSeqRef.current = seq;
     const loadedRecentSales = await fetchRecentSales(12);
-    setRecentSales(loadedRecentSales);
+    if (salesSeqRef.current === seq) {
+      setRecentSales(loadedRecentSales);
+    }
   }, []);
 
   const refreshFiadoCustomers = useCallback(async () => {
+    const seq = customersSeqRef.current + 1;
+    customersSeqRef.current = seq;
     const loadedCustomers = await fetchFiadoCustomers({
       includeInactive: true,
     });
-    setFiadoCustomers(loadedCustomers);
+    if (customersSeqRef.current === seq) {
+      setFiadoCustomers(loadedCustomers);
+    }
   }, []);
 
   const refreshOperators = useCallback(async () => {
+    const seq = operatorsSeqRef.current + 1;
+    operatorsSeqRef.current = seq;
     const loadedOperators = await fetchOperators();
+    if (operatorsSeqRef.current !== seq) {
+      return;
+    }
     setOperators(loadedOperators);
     setActiveOperator((prev) => {
       if (!prev) {
@@ -184,26 +224,137 @@ export function App() {
     });
   }, []);
 
+  const patchProductInState = useCallback((updatedProduct: Product) => {
+    setProducts((prev) => {
+      const exists = prev.some((item) => item.id === updatedProduct.id);
+      if (!exists) {
+        return prev;
+      }
+      return prev.map((item) =>
+        item.id === updatedProduct.id ? updatedProduct : item
+      );
+    });
+  }, []);
+
+  const handleSaleRecorded = useCallback(
+    async (response: CreateSaleResponse) => {
+      const { sale, customer, productStockAmount } = response;
+      const tasks: Array<Promise<void>> = [refreshRecentSales()];
+
+      if (sale.productId !== null) {
+        if (typeof productStockAmount === 'number') {
+          const targetProductId = sale.productId;
+          setProducts((prev) =>
+            prev.map((item) =>
+              item.id === targetProductId
+                ? { ...item, stockAmount: productStockAmount }
+                : item
+            )
+          );
+        } else {
+          tasks.push(refreshProducts());
+        }
+      }
+
+      if (sale.paymentMethod === 'fiado') {
+        if (customer) {
+          setFiadoCustomers((prev) => {
+            const exists = prev.some((item) => item.id === customer.id);
+            const next = exists
+              ? prev.map((item) => (item.id === customer.id ? customer : item))
+              : [...prev, customer];
+            return [...next].sort((a, b) => {
+              if (a.active !== b.active) {
+                return a.active ? -1 : 1;
+              }
+              if (a.currentBalanceClp !== b.currentBalanceClp) {
+                return b.currentBalanceClp - a.currentBalanceClp;
+              }
+              return a.name.localeCompare(b.name, 'es-CL', {
+                sensitivity: 'base',
+              });
+            });
+          });
+        } else {
+          tasks.push(refreshFiadoCustomers());
+        }
+      }
+
+      await Promise.all(tasks);
+    },
+    [refreshRecentSales, refreshProducts, refreshFiadoCustomers]
+  );
+
   const handleRequestOperatorPin = useCallback((reason?: string) => {
     setPinModalReason(reason ?? null);
     setPinModalOpen(true);
   }, []);
 
-  const handleOperatorAuthenticated = useCallback((operator: Operator) => {
-    setActiveOperator(operator);
-    writeStoredOperatorId(operator.id);
-    setPinModalReason(null);
-  }, []);
+  const handleOperatorAuthenticated = useCallback(
+    (operator: Operator) => {
+      setActiveOperator(operator);
+      writeStoredOperatorId(operator.id);
+      setPinModalReason(null);
+      toastSuccess(`Turno activado: ${operator.name}`);
+    },
+    [toastSuccess]
+  );
 
   const handleLockOperator = useCallback(() => {
     setActiveOperator(null);
     writeStoredOperatorId(null);
-  }, []);
+    toastInfo(
+      'Turno bloqueado',
+      'Ingrese un PIN de operador para registrar nuevas operaciones.'
+    );
+  }, [toastInfo]);
 
   useEffect(() => {
     void loadWorkspaceData();
     return () => {
       controllerRef.current?.abort();
+    };
+  }, [loadWorkspaceData]);
+
+  useEffect(() => {
+    let mounted = true;
+    const checkHealthOnFocus = () => {
+      const now = Date.now();
+      if (now - lastHealthPingRef.current < 5000) {
+        return;
+      }
+      lastHealthPingRef.current = now;
+
+      fetchHealth()
+        .then((result) => {
+          if (!mounted) {
+            return;
+          }
+          if (!result.ok) {
+            setConnection({
+              status: 'error',
+              title: result.title,
+              detail: result.detail,
+            });
+            return;
+          }
+          const wasOffline = connectionStatusRef.current === 'error';
+          setConnection({ status: 'connected', data: result.data });
+          if (wasOffline) {
+            void loadWorkspaceData();
+          }
+        })
+        .catch((error) => {
+          console.error('Error al verificar conexión al enfocar ventana:', error);
+        });
+    };
+
+    window.addEventListener('focus', checkHealthOnFocus);
+    window.addEventListener('online', checkHealthOnFocus);
+    return () => {
+      mounted = false;
+      window.removeEventListener('focus', checkHealthOnFocus);
+      window.removeEventListener('online', checkHealthOnFocus);
     };
   }, [loadWorkspaceData]);
 
@@ -213,10 +364,11 @@ export function App() {
         <div className="topbar-inner">
           <div className="brand">
             <span className="brand-mark" aria-hidden="true">
-              DP
+              <BrandMarkIcon size={40} />
             </span>
             <div className="brand-text">
               <h1 className="brand-title">Almacén Don Pepe</h1>
+              <span className="brand-subtitle">Almacén de barrio</span>
             </div>
           </div>
 
@@ -226,45 +378,55 @@ export function App() {
               className={`nav-tab ${
                 activeTab === 'counter' ? 'nav-tab--active' : ''
               }`}
+              aria-current={activeTab === 'counter' ? 'page' : undefined}
               onClick={() => setActiveTab('counter')}
             >
-              Mostrador rápido
+              <ScaleIcon size={16} />
+              <span>Mostrador rápido</span>
             </button>
             <button
               type="button"
               className={`nav-tab ${
                 activeTab === 'catalog' ? 'nav-tab--active' : ''
               }`}
+              aria-current={activeTab === 'catalog' ? 'page' : undefined}
               onClick={() => setActiveTab('catalog')}
             >
-              Catálogo
+              <TagIcon size={16} />
+              <span>Catálogo</span>
             </button>
             <button
               type="button"
               className={`nav-tab ${
                 activeTab === 'fiado' ? 'nav-tab--active' : ''
               }`}
+              aria-current={activeTab === 'fiado' ? 'page' : undefined}
               onClick={() => setActiveTab('fiado')}
             >
-              Fiado vecinos
+              <BookUserIcon size={16} />
+              <span>Fiado vecinos</span>
             </button>
             <button
               type="button"
               className={`nav-tab ${
                 activeTab === 'inventory' ? 'nav-tab--active' : ''
               }`}
+              aria-current={activeTab === 'inventory' ? 'page' : undefined}
               onClick={() => setActiveTab('inventory')}
             >
-              Inventario
+              <BoxIcon size={16} />
+              <span>Inventario</span>
             </button>
             <button
               type="button"
               className={`nav-tab ${
                 activeTab === 'reports' ? 'nav-tab--active' : ''
               }`}
+              aria-current={activeTab === 'reports' ? 'page' : undefined}
               onClick={() => setActiveTab('reports')}
             >
-              Caja y reportes
+              <ChartBarIcon size={16} />
+              <span>Caja y reportes</span>
             </button>
           </nav>
 
@@ -300,15 +462,21 @@ export function App() {
                     className="btn btn--secondary btn--sm"
                     onClick={() => handleRequestOperatorPin()}
                   >
-                    Cambiar
+                    <UserSwitchIcon size={15} />
+                    <span>Cambiar</span>
                   </button>
+                  <span
+                    className="operator-bar-divider"
+                    aria-hidden="true"
+                  />
                   <button
                     type="button"
                     className="btn btn--ghost btn--sm"
                     onClick={handleLockOperator}
                     title="Cerrar turno actual"
                   >
-                    Bloquear
+                    <LockIcon size={15} />
+                    <span>Bloquear</span>
                   </button>
                 </>
               ) : (
@@ -318,7 +486,8 @@ export function App() {
                   onClick={() => handleRequestOperatorPin()}
                   disabled={connection.status !== 'connected'}
                 >
-                  Ingresar PIN
+                  <LockIcon size={15} />
+                  <span>Ingresar PIN</span>
                 </button>
               )}
             </div>
@@ -344,8 +513,15 @@ export function App() {
         )}
 
         {dataError && (
-          <div className="alert alert--error" role="alert">
-            {dataError}
+          <div className="alert alert--error alert--action" role="alert">
+            <span>{dataError}</span>
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              onClick={() => void loadWorkspaceData()}
+            >
+              Reintentar
+            </button>
           </div>
         )}
 
@@ -357,17 +533,8 @@ export function App() {
             activeOperator={activeOperator}
             isLoadingData={isLoadingData}
             onRequestOperatorPin={handleRequestOperatorPin}
-            onSaleRecorded={async (sale) => {
-              if (sale.paymentMethod === 'fiado') {
-                await Promise.all([
-                  refreshRecentSales(),
-                  refreshFiadoCustomers(),
-                  refreshProducts(),
-                ]);
-              } else {
-                await Promise.all([refreshRecentSales(), refreshProducts()]);
-              }
-            }}
+            onNavigateTab={setActiveTab}
+            onSaleRecorded={handleSaleRecorded}
           />
         ) : activeTab === 'inventory' ? (
           <InventoryView
@@ -375,7 +542,9 @@ export function App() {
             isLoadingProducts={isLoadingData}
             activeOperator={activeOperator}
             onRequestOperatorPin={handleRequestOperatorPin}
+            onProductUpdated={patchProductInState}
             onProductsChanged={refreshProducts}
+            onNavigateTab={setActiveTab}
           />
         ) : activeTab === 'fiado' ? (
           <FiadoView

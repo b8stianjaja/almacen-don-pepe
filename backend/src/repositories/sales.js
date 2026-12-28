@@ -32,9 +32,11 @@ function formatFiadoSaleNote(productName, pricingMode, quantity, grams) {
 }
 
 function mapSaleRow(row) {
+  const isMisc = row.product_id === null || row.product_id === undefined;
   return {
     id: Number(row.id),
-    productId: Number(row.product_id),
+    productId: isMisc ? null : Number(row.product_id),
+    isMisc,
     productName: String(row.product_name_snapshot),
     pricingMode: String(row.pricing_mode),
     unitSalePriceClp: Number(row.unit_sale_price_clp),
@@ -66,11 +68,13 @@ function mapSaleRow(row) {
 
 /**
  * Logs a quick sale inside a BEGIN IMMEDIATE transaction, snapshotting current product sale price and cost.
+ * Supports both catalog products and misc (unlisted) items without touching inventory stock for misc sales.
  * When paymentMethod === 'fiado', atomically inserts both sales_log and fiado_ledger charge rows.
  */
 export function recordQuickSale(
   db,
   {
+    isMisc = false,
     operatorId,
     productId,
     paymentMethod,
@@ -78,33 +82,14 @@ export function recordQuickSale(
     quantity,
     grams,
     requestedClp,
+    amountClp = null,
+    miscDescription = null,
   }
 ) {
   const soldAt = new Date().toISOString();
 
   return withImmediateTransaction(db, () => {
     const operator = assertActiveOperator(db, operatorId);
-
-    const product = db
-      .prepare(
-        `
-        SELECT id, name, pricing_mode, sale_price_clp, cost_clp, active
-        FROM products
-        WHERE id = ?
-        `
-      )
-      .get(productId);
-
-    if (!product) {
-      throw new HttpError(404, 'El producto seleccionado no existe.');
-    }
-
-    if (Number(product.active) !== 1) {
-      throw new HttpError(
-        409,
-        'No se puede vender un producto inactivo. Reactívelo primero en el catálogo.'
-      );
-    }
 
     let fiadoCustomerRow = null;
     if (paymentMethod === 'fiado') {
@@ -130,53 +115,94 @@ export function recordQuickSale(
       }
     }
 
-    const pricingMode = String(product.pricing_mode);
-    const unitSalePriceClp = Number(product.sale_price_clp);
-    const unitCostClp = Number(product.cost_clp);
-    const weighted = isWeightedPricingMode(pricingMode);
-
+    let saleProductId = null;
+    let saleProductName = '';
+    let pricingMode = 'unit';
+    let unitSalePriceClp = 0;
+    let unitCostClp = 0;
     let finalQuantity = null;
     let finalGrams = null;
     let totalClp = 0;
     let totalCostClp = 0;
+    let weighted = false;
 
-    if (weighted) {
-      if (quantity !== null) {
-        throw new HttpError(
-          400,
-          'Este producto se vende por peso. Indique los gramos o el monto en CLP.'
-        );
-      }
-
-      if (grams !== null) {
-        finalGrams = grams;
-        totalClp = calculateWeightedTotalClp(finalGrams, unitSalePriceClp);
-      } else if (requestedClp !== null) {
-        finalGrams = calculateReverseWeightGrams(
-          requestedClp,
-          unitSalePriceClp
-        );
-        // Preserve exact requested CLP in reverse-CLP mode so cash totals match money received.
-        totalClp = requestedClp;
-      } else {
-        throw new HttpError(
-          400,
-          'Debe indicar los gramos o el monto en CLP para este producto.'
-        );
-      }
-
-      totalCostClp = calculateWeightedCostClp(finalGrams, unitCostClp);
+    if (isMisc) {
+      saleProductId = null;
+      saleProductName = miscDescription ?? 'Producto vario';
+      pricingMode = 'unit';
+      unitSalePriceClp = amountClp;
+      unitCostClp = 0;
+      finalQuantity = 1;
+      finalGrams = null;
+      totalClp = amountClp;
+      totalCostClp = 0;
     } else {
-      if (quantity === null) {
+      const product = db
+        .prepare(
+          `
+          SELECT id, name, pricing_mode, sale_price_clp, cost_clp, active
+          FROM products
+          WHERE id = ?
+          `
+        )
+        .get(productId);
+
+      if (!product) {
+        throw new HttpError(404, 'El producto seleccionado no existe.');
+      }
+
+      if (Number(product.active) !== 1) {
         throw new HttpError(
-          400,
-          'Este producto se vende por unidad o atado. Indique la cantidad entera.'
+          409,
+          'No se puede vender un producto inactivo. Reactívelo primero en el catálogo.'
         );
       }
 
-      finalQuantity = quantity;
-      totalClp = finalQuantity * unitSalePriceClp;
-      totalCostClp = finalQuantity * unitCostClp;
+      saleProductId = Number(product.id);
+      saleProductName = String(product.name);
+      pricingMode = String(product.pricing_mode);
+      unitSalePriceClp = Number(product.sale_price_clp);
+      unitCostClp = Number(product.cost_clp);
+      weighted = isWeightedPricingMode(pricingMode);
+
+      if (weighted) {
+        if (quantity !== null) {
+          throw new HttpError(
+            400,
+            'Este producto se vende por peso. Indique los gramos o el monto en CLP.'
+          );
+        }
+
+        if (grams !== null) {
+          finalGrams = grams;
+          totalClp = calculateWeightedTotalClp(finalGrams, unitSalePriceClp);
+        } else if (requestedClp !== null) {
+          finalGrams = calculateReverseWeightGrams(
+            requestedClp,
+            unitSalePriceClp
+          );
+          // Preserve exact requested CLP in reverse-CLP mode so cash totals match money received.
+          totalClp = requestedClp;
+        } else {
+          throw new HttpError(
+            400,
+            'Debe indicar los gramos o el monto en CLP para este producto.'
+          );
+        }
+
+        totalCostClp = calculateWeightedCostClp(finalGrams, unitCostClp);
+      } else {
+        if (quantity === null) {
+          throw new HttpError(
+            400,
+            'Este producto se vende por unidad o atado. Indique la cantidad entera.'
+          );
+        }
+
+        finalQuantity = quantity;
+        totalClp = finalQuantity * unitSalePriceClp;
+        totalCostClp = finalQuantity * unitCostClp;
+      }
     }
 
     const insertResult = db
@@ -199,8 +225,8 @@ export function recordQuickSale(
         `
       )
       .run(
-        Number(product.id),
-        String(product.name),
+        saleProductId,
+        saleProductName,
         pricingMode,
         unitSalePriceClp,
         unitCostClp,
@@ -215,31 +241,37 @@ export function recordQuickSale(
 
     const newSaleId = Number(insertResult.lastInsertRowid);
 
-    // Always decrement stock inside the same transaction; never block a counter sale on 0 or negative stock.
-    const stockDecrement = weighted ? finalGrams : finalQuantity;
-    db.prepare(
-      `
-      UPDATE products
-      SET stock_amount = stock_amount - ?
-      WHERE id = ?
-      `
-    ).run(stockDecrement, Number(product.id));
+    // Always decrement stock for catalog products inside the same transaction;
+    // misc items have no catalog row and never pollute inventory stock.
+    let productStockAmount;
+    if (!isMisc && saleProductId !== null) {
+      const stockDecrement = weighted ? finalGrams : finalQuantity;
+      db.prepare(
+        `
+        UPDATE products
+        SET stock_amount = stock_amount - ?
+        WHERE id = ?
+        `
+      ).run(stockDecrement, saleProductId);
 
-    const updatedStockRow = db
-      .prepare('SELECT stock_amount FROM products WHERE id = ?')
-      .get(Number(product.id));
-    const productStockAmount = Number(updatedStockRow?.stock_amount ?? 0);
+      const updatedStockRow = db
+        .prepare('SELECT stock_amount FROM products WHERE id = ?')
+        .get(saleProductId);
+      productStockAmount = Number(updatedStockRow?.stock_amount ?? 0);
+    }
 
     let fiadoEntry = null;
     let updatedCustomer = null;
 
     if (paymentMethod === 'fiado' && fiadoCustomerRow) {
-      const ledgerNote = formatFiadoSaleNote(
-        String(product.name),
-        pricingMode,
-        finalQuantity,
-        finalGrams
-      );
+      const ledgerNote = isMisc
+        ? saleProductName
+        : formatFiadoSaleNote(
+            saleProductName,
+            pricingMode,
+            finalQuantity,
+            finalGrams
+          );
 
       const ledgerInsert = db
         .prepare(
@@ -273,7 +305,7 @@ export function recordQuickSale(
         runningBalanceClp: updatedCustomer.currentBalanceClp,
         saleId: newSaleId,
         saleSummary: {
-          productName: String(product.name),
+          productName: saleProductName,
           pricingMode,
           quantity: finalQuantity,
           grams: finalGrams,

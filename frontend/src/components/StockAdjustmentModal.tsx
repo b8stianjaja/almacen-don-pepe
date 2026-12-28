@@ -12,6 +12,7 @@ import {
   parseDigitsToInt,
   parseWeightInputToGrams,
 } from '../utils/format';
+import { useModalDialog } from '../utils/useModalDialog';
 
 interface StockAdjustmentModalProps {
   open: boolean;
@@ -59,6 +60,7 @@ export function StockAdjustmentModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const submittingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -80,27 +82,19 @@ export function StockAdjustmentModal({
     submittingRef.current = false;
 
     const timer = window.setTimeout(() => {
-      inputRef.current?.focus();
       inputRef.current?.select();
-    }, 30);
+    }, 35);
 
     return () => window.clearTimeout(timer);
   }, [open, product]);
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submittingRef.current) {
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+  useModalDialog({
+    open: open && product !== null,
+    busy: isSubmitting,
+    onClose,
+    dialogRef,
+    initialFocusRef: inputRef,
+  });
 
   if (!open || !product) {
     return null;
@@ -187,6 +181,7 @@ export function StockAdjustmentModal({
       }}
     >
       <div
+        ref={dialogRef}
         className="modal-card"
         role="dialog"
         aria-modal="true"

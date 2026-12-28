@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createProduct,
   deleteProduct,
@@ -20,7 +20,10 @@ import {
   PRICING_MODE_LABELS,
 } from '../utils/format';
 import { ConfirmModal } from './ConfirmModal';
+import { EmptyState } from './EmptyState';
+import { PlusIcon, TagIcon } from './Icons';
 import { ProductFormModal } from './ProductFormModal';
+import { useToast } from './ToastContext';
 
 interface CatalogViewProps {
   products: Product[];
@@ -56,6 +59,7 @@ export function CatalogView({
   onRequestOperatorPin,
   onProductsChanged,
 }: CatalogViewProps) {
+  const { toastSuccess } = useToast();
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
   const [showInactive, setShowInactive] = useState(false);
@@ -76,9 +80,31 @@ export function CatalogView({
     product: Product;
   } | null>(null);
   const [isConfirmBusy, setIsConfirmBusy] = useState(false);
+  const [reactivatingId, setReactivatingId] = useState<number | null>(null);
+  const reactivatingRef = useRef(false);
 
-  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeOperator) {
+      if (!inlineSubmittingRef.current) {
+        setInlinePriceId(null);
+        setInlineSalePrice('');
+        setInlineCostPrice('');
+      }
+    } else {
+      setFeedbackError((prev) => (prev && prev.includes('PIN') ? null : prev));
+    }
+  }, [activeOperator?.id, activeOperator]);
+
+  const hasActiveFilters =
+    searchTerm.trim() !== '' || categoryFilter !== 'all' || showInactive;
+
+  const resetFilters = () => {
+    setSearchTerm('');
+    setCategoryFilter('all');
+    setShowInactive(false);
+  };
 
   const visibleProducts = useMemo(() => {
     const normalizedSearch = normalizeText(searchTerm);
@@ -116,7 +142,6 @@ export function CatalogView({
     setInlineSalePrice(String(product.salePriceClp));
     setInlineCostPrice(String(product.costClp));
     setFeedbackError(null);
-    setFeedbackSuccess(null);
   };
 
   const cancelInlinePriceEdit = () => {
@@ -154,7 +179,6 @@ export function CatalogView({
     inlineSubmittingRef.current = true;
     setIsSavingInlinePrice(true);
     setFeedbackError(null);
-    setFeedbackSuccess(null);
 
     try {
       const updated = await patchProductPrice(product.id, {
@@ -162,14 +186,22 @@ export function CatalogView({
         costClp: nextCostPrice,
         operatorId: activeOperator.id,
       });
-      await onProductsChanged();
       setInlinePriceId(null);
-      setFeedbackSuccess(
-        `Precio actualizado por ${activeOperator.name}: ${updated.name} ahora vale ${formatPriceWithUnit(
+      toastSuccess(
+        'Precio actualizado',
+        `${updated.name}: ${formatPriceWithUnit(
           updated.salePriceClp,
           updated.pricingMode
-        )}.`
+        )} (${activeOperator.name})`
       );
+      try {
+        await onProductsChanged();
+      } catch (refreshError) {
+        console.error('Error al refrescar catálogo tras actualizar precio:', refreshError);
+        setFeedbackError(
+          'El precio quedó guardado, pero no se pudo refrescar la tabla. Recargue para ver los cambios.'
+        );
+      }
     } catch (error) {
       setFeedbackError(
         error instanceof Error
@@ -187,7 +219,6 @@ export function CatalogView({
     editingId: number | null
   ) => {
     setFeedbackError(null);
-    setFeedbackSuccess(null);
 
     const payloadWithOperator: ProductPayload = {
       ...payload,
@@ -197,7 +228,10 @@ export function CatalogView({
     if (editingId === null) {
       const created = await createProduct(payloadWithOperator);
       await onProductsChanged();
-      setFeedbackSuccess(`Producto "${created.name}" agregado al catálogo.`);
+      toastSuccess(
+        'Producto agregado',
+        `"${created.name}" ya está disponible en el catálogo.`
+      );
     } else {
       const existing = products.find((p) => p.id === editingId);
       const priceOrCostChanged =
@@ -216,23 +250,37 @@ export function CatalogView({
 
       const updated = await updateProduct(editingId, payloadWithOperator);
       await onProductsChanged();
-      setFeedbackSuccess(`Producto "${updated.name}" actualizado correctamente.`);
+      toastSuccess('Producto actualizado', `"${updated.name}" guardado.`);
     }
   };
 
   const handleReactivate = async (product: Product) => {
+    if (reactivatingRef.current) {
+      return;
+    }
+    reactivatingRef.current = true;
+    setReactivatingId(product.id);
     setFeedbackError(null);
-    setFeedbackSuccess(null);
     try {
       await patchProductStatus(product.id, true);
-      await onProductsChanged();
-      setFeedbackSuccess(`Producto "${product.name}" reactivado.`);
+      toastSuccess('Producto reactivado', `"${product.name}" volvió al mostrador.`);
+      try {
+        await onProductsChanged();
+      } catch (refreshError) {
+        console.error('Error al refrescar catálogo tras reactivar producto:', refreshError);
+        setFeedbackError(
+          'El producto fue reactivado, pero no se pudo refrescar la lista. Recargue para verlo.'
+        );
+      }
     } catch (error) {
       setFeedbackError(
         error instanceof Error
           ? error.message
           : 'No se pudo reactivar el producto.'
       );
+    } finally {
+      reactivatingRef.current = false;
+      setReactivatingId(null);
     }
   };
 
@@ -243,23 +291,30 @@ export function CatalogView({
 
     setIsConfirmBusy(true);
     setFeedbackError(null);
-    setFeedbackSuccess(null);
 
     try {
       if (confirmAction.type === 'deactivate') {
         await patchProductStatus(confirmAction.product.id, false);
-        await onProductsChanged();
-        setFeedbackSuccess(
-          `Producto "${confirmAction.product.name}" desactivado.`
+        toastSuccess(
+          'Producto desactivado',
+          `"${confirmAction.product.name}" conserva su historial de ventas.`
         );
       } else {
         await deleteProduct(confirmAction.product.id);
-        await onProductsChanged();
-        setFeedbackSuccess(
-          `Producto "${confirmAction.product.name}" eliminado del catálogo.`
+        toastSuccess(
+          'Producto eliminado',
+          `"${confirmAction.product.name}" fue eliminado del catálogo.`
         );
       }
       setConfirmAction(null);
+      try {
+        await onProductsChanged();
+      } catch (refreshError) {
+        console.error('Error al refrescar catálogo:', refreshError);
+        setFeedbackError(
+          'El cambio se guardó correctamente, pero no se pudo refrescar la tabla. Recargue para ver el estado actualizado.'
+        );
+      }
     } catch (error) {
       setFeedbackError(
         error instanceof Error
@@ -290,7 +345,8 @@ export function CatalogView({
             setFormOpen(true);
           }}
         >
-          + Nuevo producto
+          <PlusIcon size={16} />
+          <span>Nuevo producto</span>
         </button>
       </div>
 
@@ -313,11 +369,6 @@ export function CatalogView({
         </div>
       )}
 
-      {feedbackSuccess && (
-        <div className="alert alert--success alert--no-top" role="status">
-          {feedbackSuccess}
-        </div>
-      )}
       {feedbackError && (
         <div className="alert alert--error alert--no-top" role="alert">
           {feedbackError}
@@ -359,39 +410,75 @@ export function CatalogView({
         </label>
       </div>
 
-      <div className="table-scroll">
-        <table className="catalog-table">
-          <thead>
-            <tr>
-              <th>Producto</th>
-              <th>Categoría y modo</th>
-              <th>Código</th>
-              <th className="col-num">Costo</th>
-              <th className="col-num">Precio venta</th>
-              <th className="col-actions">Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            {isLoading ? (
+      {!isLoading && products.length > 0 && (
+        <div className="catalog-count-bar">
+          <span className="tabular-nums">
+            Mostrando <strong>{visibleProducts.length}</strong> de{' '}
+            <strong>{products.length}</strong> productos
+          </span>
+          {hasActiveFilters && (
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={resetFilters}
+            >
+              Limpiar filtros
+            </button>
+          )}
+        </div>
+      )}
+
+      {isLoading ? (
+        <p className="empty-inline">Cargando catálogo…</p>
+      ) : products.length === 0 ? (
+        <EmptyState
+          icon={<TagIcon size={24} />}
+          title="Tu catálogo está vacío"
+          description="Agrega tus primeros productos (pan, frutas, verduras o abarrotes con código de barras) para empezar a cobrar en el mostrador."
+          actionLabel="Agregar primer producto"
+          onAction={() => {
+            setEditingProduct(null);
+            setFormOpen(true);
+          }}
+        />
+      ) : visibleProducts.length === 0 ? (
+        <EmptyState
+          icon={<TagIcon size={22} />}
+          title="No hay productos que coincidan"
+          description="Prueba buscando con otro nombre o limpia los filtros activos para ver todo tu catálogo."
+          actionLabel="Limpiar filtros"
+          actionTone="secondary"
+          onAction={resetFilters}
+          compact
+        />
+      ) : (
+        <div className="table-scroll">
+          <table className="catalog-table">
+            <thead>
               <tr>
-                <td colSpan={6} className="table-empty">
-                  Cargando catálogo…
-                </td>
+                <th>Producto</th>
+                <th>Categoría y modo</th>
+                <th>Código</th>
+                <th className="col-num">Costo</th>
+                <th className="col-num">Precio venta</th>
+                <th className="col-actions">Acciones</th>
               </tr>
-            ) : visibleProducts.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="table-empty">
-                  No hay productos que coincidan con el filtro actual.
-                </td>
-              </tr>
-            ) : (
-              visibleProducts.map((product) => {
+            </thead>
+            <tbody>
+              {visibleProducts.map((product) => {
                 const isInlineEditing = inlinePriceId === product.id;
+                const costExceedsPrice =
+                  product.costClp > 0 && product.costClp >= product.salePriceClp;
 
                 return (
                   <tr
                     key={product.id}
-                    className={!product.active ? 'row-inactive' : undefined}
+                    className={[
+                      !product.active ? 'row-inactive' : '',
+                      isInlineEditing ? 'row-editing' : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ') || undefined}
                   >
                     <td>
                       <div className="cell-product-name">
@@ -400,6 +487,14 @@ export function CatalogView({
                           {product.quickAccess && (
                             <span className="pill pill--info">
                               Acceso rápido
+                            </span>
+                          )}
+                          {product.active && product.costClp === 0 && (
+                            <span className="pill pill--muted">Sin costo</span>
+                          )}
+                          {costExceedsPrice && (
+                            <span className="pill pill--warning">
+                              Revisar margen
                             </span>
                           )}
                           {!product.active && (
@@ -429,12 +524,13 @@ export function CatalogView({
                         <input
                           type="text"
                           inputMode="numeric"
+                          maxLength={9}
                           className="input input--compact input--numeric"
                           aria-label={`Costo de ${product.name}`}
                           value={inlineCostPrice}
                           onChange={(event) =>
                             setInlineCostPrice(
-                              event.target.value.replace(/[^\d]/g, '')
+                              event.target.value.replace(/[^\d]/g, '').slice(0, 9)
                             )
                           }
                           onKeyDown={(event) => {
@@ -448,34 +544,46 @@ export function CatalogView({
                           disabled={isSavingInlinePrice}
                         />
                       ) : (
-                        <span>{formatClp(product.costClp)}</span>
+                        <span
+                          className={
+                            costExceedsPrice ? 'text-warning-strong' : undefined
+                          }
+                        >
+                          {formatClp(product.costClp)}
+                        </span>
                       )}
                     </td>
 
                     <td className="col-num">
                       {isInlineEditing ? (
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          className="input input--compact input--numeric"
-                          aria-label={`Precio de venta de ${product.name}`}
-                          value={inlineSalePrice}
-                          onChange={(event) =>
-                            setInlineSalePrice(
-                              event.target.value.replace(/[^\d]/g, '')
-                            )
-                          }
-                          onKeyDown={(event) => {
-                            if (event.key === 'Enter') {
-                              event.preventDefault();
-                              void saveInlinePrice(product);
-                            } else if (event.key === 'Escape') {
-                              cancelInlinePriceEdit();
+                        <div>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={9}
+                            className="input input--compact input--numeric"
+                            aria-label={`Precio de venta de ${product.name}`}
+                            value={inlineSalePrice}
+                            onChange={(event) =>
+                              setInlineSalePrice(
+                                event.target.value.replace(/[^\d]/g, '').slice(0, 9)
+                              )
                             }
-                          }}
-                          autoFocus
-                          disabled={isSavingInlinePrice}
-                        />
+                            onKeyDown={(event) => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                void saveInlinePrice(product);
+                              } else if (event.key === 'Escape') {
+                                cancelInlinePriceEdit();
+                              }
+                            }}
+                            autoFocus
+                            disabled={isSavingInlinePrice}
+                          />
+                          <span className="inline-edit-hint">
+                            Enter guarda · Esc cancela
+                          </span>
+                        </div>
                       ) : (
                         <strong className="price-strong">
                           {formatPriceWithUnit(
@@ -531,6 +639,10 @@ export function CatalogView({
                           >
                             Editar
                           </button>
+                          <span
+                            className="row-actions-divider"
+                            aria-hidden="true"
+                          />
                           {product.active ? (
                             <button
                               type="button"
@@ -549,8 +661,11 @@ export function CatalogView({
                               type="button"
                               className="btn btn--secondary btn--sm"
                               onClick={() => void handleReactivate(product)}
+                              disabled={reactivatingId !== null}
                             >
-                              Reactivar
+                              {reactivatingId === product.id
+                                ? 'Reactivando…'
+                                : 'Reactivar'}
                             </button>
                           )}
                           <button
@@ -567,11 +682,11 @@ export function CatalogView({
                     </td>
                   </tr>
                 );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <ProductFormModal
         open={formOpen}
@@ -598,7 +713,11 @@ export function CatalogView({
         tone={confirmAction?.type === 'delete' ? 'danger' : 'warning'}
         busy={isConfirmBusy}
         onConfirm={() => void handleConfirmAction()}
-        onCancel={() => setConfirmAction(null)}
+        onCancel={() => {
+          if (!isConfirmBusy) {
+            setConfirmAction(null);
+          }
+        }}
       />
     </section>
   );

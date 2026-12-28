@@ -334,13 +334,6 @@ export function formatChileTime(isoTimestamp: string): string {
   return chileanTimeFormatter.format(parsed);
 }
 
-export function formatChileDateTime(date: Date | null): string {
-  if (date === null) {
-    return 'Aún sin verificar';
-  }
-  return chileanDateTimeFormatter.format(date);
-}
-
 /**
  * Mirrors backend Chilean rounding (Ley de Redondeo):
  * 1..5 rounds down to nearest $10; 6..9 rounds up to nearest $10; minimum $10 if > 0.

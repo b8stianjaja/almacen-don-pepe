@@ -261,6 +261,76 @@ const MIGRATIONS = [
         CHECK (min_stock_amount IS NULL OR min_stock_amount > 0);
     `,
   },
+  {
+    version: 6,
+    name: '006_nullable_sales_product_id',
+    requiresForeignKeysOff: true,
+    sql: `
+      CREATE TABLE sales_log_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER REFERENCES products(id) ON DELETE RESTRICT,
+        product_name_snapshot TEXT NOT NULL CHECK (length(trim(product_name_snapshot)) > 0),
+        pricing_mode TEXT NOT NULL CHECK (pricing_mode IN ('unit', 'weight_g', 'bundle', 'pan')),
+        unit_sale_price_clp INTEGER NOT NULL CHECK (unit_sale_price_clp > 0),
+        unit_cost_clp INTEGER NOT NULL CHECK (unit_cost_clp >= 0),
+        quantity INTEGER CHECK (quantity IS NULL OR quantity > 0),
+        grams INTEGER CHECK (grams IS NULL OR grams > 0),
+        total_clp INTEGER NOT NULL CHECK (total_clp > 0),
+        total_cost_clp INTEGER NOT NULL CHECK (total_cost_clp >= 0),
+        payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'fiado')),
+        sold_at TEXT NOT NULL,
+        operator_id INTEGER REFERENCES operators(id) ON DELETE RESTRICT,
+        CHECK (
+          (pricing_mode IN ('unit', 'bundle') AND quantity IS NOT NULL AND grams IS NULL)
+          OR
+          (pricing_mode IN ('weight_g', 'pan') AND grams IS NOT NULL AND quantity IS NULL)
+        )
+      );
+
+      INSERT INTO sales_log_new (
+        id,
+        product_id,
+        product_name_snapshot,
+        pricing_mode,
+        unit_sale_price_clp,
+        unit_cost_clp,
+        quantity,
+        grams,
+        total_clp,
+        total_cost_clp,
+        payment_method,
+        sold_at,
+        operator_id
+      )
+      SELECT
+        id,
+        product_id,
+        product_name_snapshot,
+        pricing_mode,
+        unit_sale_price_clp,
+        unit_cost_clp,
+        quantity,
+        grams,
+        total_clp,
+        total_cost_clp,
+        payment_method,
+        sold_at,
+        operator_id
+      FROM sales_log;
+
+      DROP TABLE sales_log;
+      ALTER TABLE sales_log_new RENAME TO sales_log;
+
+      CREATE INDEX IF NOT EXISTS idx_sales_log_sold_at
+        ON sales_log (sold_at);
+
+      CREATE INDEX IF NOT EXISTS idx_sales_log_product_id
+        ON sales_log (product_id);
+
+      CREATE INDEX IF NOT EXISTS idx_sales_log_operator_id
+        ON sales_log (operator_id);
+    `,
+  },
 ];
 
 /**
@@ -290,19 +360,38 @@ export function runMigrations(db) {
       continue;
     }
 
-    db.exec('BEGIN IMMEDIATE;');
+    const toggleForeignKeys = migration.requiresForeignKeysOff === true;
+    if (toggleForeignKeys) {
+      db.exec('PRAGMA foreign_keys = OFF;');
+    }
+
     try {
-      db.exec(migration.sql);
-      recordMigration.run(
-        migration.version,
-        migration.name,
-        new Date().toISOString()
-      );
-      db.exec('COMMIT;');
-      console.log(`[db] Applied migration ${migration.name}`);
-    } catch (error) {
-      db.exec('ROLLBACK;');
-      throw error;
+      db.exec('BEGIN IMMEDIATE;');
+      try {
+        db.exec(migration.sql);
+        if (toggleForeignKeys) {
+          const fkViolations = db.prepare('PRAGMA foreign_key_check;').all();
+          if (fkViolations.length > 0) {
+            throw new Error(
+              `Foreign key integrity check failed during migration ${migration.name}`
+            );
+          }
+        }
+        recordMigration.run(
+          migration.version,
+          migration.name,
+          new Date().toISOString()
+        );
+        db.exec('COMMIT;');
+        console.log(`[db] Applied migration ${migration.name}`);
+      } catch (error) {
+        db.exec('ROLLBACK;');
+        throw error;
+      }
+    } finally {
+      if (toggleForeignKeys) {
+        db.exec('PRAGMA foreign_keys = ON;');
+      }
     }
   }
 }

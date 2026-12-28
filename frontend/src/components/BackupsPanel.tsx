@@ -6,6 +6,9 @@ import {
 } from '../api/reports';
 import type { BackupFileInfo, Operator } from '../types/domain';
 import { formatBytes, formatChileShortDateTime } from '../utils/format';
+import { EmptyState } from './EmptyState';
+import { DownloadIcon, ShieldCheckIcon } from './Icons';
+import { useToast } from './ToastContext';
 
 interface BackupsPanelProps {
   activeOperator: Operator | null;
@@ -16,6 +19,7 @@ export function BackupsPanel({
   activeOperator,
   onRequestOperatorPin,
 }: BackupsPanelProps) {
+  const { toastSuccess } = useToast();
   const [backups, setBackups] = useState<BackupFileInfo[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -24,7 +28,6 @@ export function BackupsPanel({
   const [downloadingFilename, setDownloadingFilename] = useState<string | null>(
     null
   );
-  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   const creatingRef = useRef(false);
@@ -75,7 +78,6 @@ export function BackupsPanel({
 
   const handleCreateBackup = async () => {
     setFeedbackError(null);
-    setFeedbackSuccess(null);
 
     if (!activeOperator) {
       onRequestOperatorPin(
@@ -93,10 +95,18 @@ export function BackupsPanel({
 
     try {
       const result = await createBackup(activeOperator.id);
-      setFeedbackSuccess(
-        `Respaldo creado con éxito: ${result.backup.filename} (${formatBytes(result.backup.sizeBytes)}) por ${result.operatorName}.`
+      toastSuccess(
+        'Respaldo creado',
+        `${result.backup.filename} (${formatBytes(result.backup.sizeBytes)}) · ${result.operatorName}`
       );
-      await loadBackups();
+      try {
+        await loadBackups();
+      } catch (refreshError) {
+        console.error('Error al refrescar lista de respaldos:', refreshError);
+        setFeedbackError(
+          'El respaldo se creó correctamente, pero no se pudo actualizar la lista. Presione Actualizar lista.'
+        );
+      }
     } catch (error) {
       console.error('Error al crear respaldo:', error);
       setFeedbackError(
@@ -116,14 +126,14 @@ export function BackupsPanel({
     }
 
     setFeedbackError(null);
-    setFeedbackSuccess(null);
     downloadingRef.current = true;
     setDownloadingFilename(filename);
 
     try {
       await downloadBackupFile(filename);
-      setFeedbackSuccess(
-        `Descarga iniciada: ${filename}. Guarde el archivo en su pendrive o carpeta segura.`
+      toastSuccess(
+        'Descarga iniciada',
+        `${filename} — guárdelo en su pendrive o carpeta segura.`
       );
     } catch (error) {
       console.error('Error al descargar respaldo:', error);
@@ -140,6 +150,25 @@ export function BackupsPanel({
 
   return (
     <div className="reports-stack">
+      {!activeOperator && (
+        <div className="operator-gate-banner" role="status">
+          <span>
+            Active su PIN de operador para generar nuevos respaldos locales.
+          </span>
+          <button
+            type="button"
+            className="btn btn--warning btn--sm"
+            onClick={() =>
+              onRequestOperatorPin(
+                'Ingrese su PIN de operador para crear un respaldo local de la base de datos.'
+              )
+            }
+          >
+            Ingresar PIN ahora
+          </button>
+        </div>
+      )}
+
       <section className="panel">
         <div className="reports-section-header">
           <div>
@@ -158,7 +187,10 @@ export function BackupsPanel({
               onClick={() => void handleCreateBackup()}
               disabled={isCreating || downloadingFilename !== null}
             >
-              {isCreating ? 'Creando respaldo…' : 'Crear respaldo ahora'}
+              <ShieldCheckIcon size={17} />
+              <span>
+                {isCreating ? 'Creando respaldo…' : 'Crear respaldo ahora'}
+              </span>
             </button>
             <button
               type="button"
@@ -170,12 +202,6 @@ export function BackupsPanel({
             </button>
           </div>
         </div>
-
-        {feedbackSuccess && (
-          <div className="alert alert--success" role="status">
-            {feedbackSuccess}
-          </div>
-        )}
 
         {feedbackError && (
           <div className="alert alert--error" role="alert">
@@ -192,10 +218,14 @@ export function BackupsPanel({
         {isLoading && backups.length === 0 ? (
           <p className="empty-inline">Cargando respaldos guardados…</p>
         ) : backups.length === 0 ? (
-          <p className="empty-inline">
-            Aún no hay respaldos guardados en la carpeta local. Presione
-            &ldquo;Crear respaldo ahora&rdquo; para generar la primera copia.
-          </p>
+          <EmptyState
+            icon={<ShieldCheckIcon size={24} />}
+            title="Aún no hay respaldos guardados"
+            description="Crea tu primera copia local de seguridad para resguardar ventas, catálogo y libreta de fiado en un pendrive."
+            actionLabel={isCreating ? 'Creando respaldo…' : 'Crear primer respaldo'}
+            actionTone="success"
+            onAction={() => void handleCreateBackup()}
+          />
         ) : (
           <div className="table-scroll">
             <table className="catalog-table">
@@ -227,7 +257,10 @@ export function BackupsPanel({
                           onClick={() => void handleDownloadBackup(item.filename)}
                           disabled={downloadingFilename !== null || isCreating}
                         >
-                          {isDownloadingThis ? 'Descargando…' : 'Descargar'}
+                          <DownloadIcon size={15} />
+                          <span>
+                            {isDownloadingThis ? 'Descargando…' : 'Descargar'}
+                          </span>
                         </button>
                       </td>
                     </tr>

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { verifyOperatorPin } from '../api/operators';
 import type { Operator } from '../types/domain';
+import { useModalDialog } from '../utils/useModalDialog';
+import { LockIcon } from './Icons';
 
 interface OperatorPinModalProps {
   open: boolean;
@@ -30,6 +32,7 @@ export function OperatorPinModal({
   const [isVerifying, setIsVerifying] = useState(false);
 
   const submittingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -48,27 +51,15 @@ export function OperatorPinModal({
     setErrorMessage(null);
     setIsVerifying(false);
     submittingRef.current = false;
-
-    const timer = window.setTimeout(() => {
-      pinInputRef.current?.focus();
-    }, 30);
-    return () => window.clearTimeout(timer);
   }, [open, operators, currentOperator]);
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submittingRef.current) {
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+  useModalDialog({
+    open,
+    busy: isVerifying,
+    onClose,
+    dialogRef,
+    initialFocusRef: pinInputRef,
+  });
 
   if (!open) {
     return null;
@@ -150,6 +141,7 @@ export function OperatorPinModal({
       }}
     >
       <div
+        ref={dialogRef}
         className="modal-card modal-card--pin"
         role="dialog"
         aria-modal="true"
@@ -157,9 +149,17 @@ export function OperatorPinModal({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="modal-header">
-          <h2 id="operator-pin-modal-title" className="modal-title">
-            {currentOperator ? 'Cambiar operador' : 'Ingresar PIN de operador'}
-          </h2>
+          <div className="modal-title-row">
+            <span
+              className="modal-tone-icon modal-tone-icon--primary"
+              aria-hidden="true"
+            >
+              <LockIcon size={18} />
+            </span>
+            <h2 id="operator-pin-modal-title" className="modal-title">
+              {currentOperator ? 'Cambiar operador' : 'Ingresar PIN de operador'}
+            </h2>
+          </div>
           <button
             type="button"
             className="btn btn--ghost btn--sm"

@@ -7,6 +7,7 @@ import type {
 } from '../types/domain';
 import {
   CATEGORY_LABELS,
+  formatClp,
   formatGrams,
   formatPriceWithUnit,
   formatStockAmount,
@@ -16,6 +17,7 @@ import {
   parseWeightInputToGrams,
   PRICING_MODE_LABELS,
 } from '../utils/format';
+import { useModalDialog } from '../utils/useModalDialog';
 
 interface ProductFormModalProps {
   open: boolean;
@@ -71,6 +73,7 @@ export function ProductFormModal({
   const [isSaving, setIsSaving] = useState(false);
 
   const submittingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -118,27 +121,15 @@ export function ProductFormModal({
     setErrorMessage(null);
     setIsSaving(false);
     submittingRef.current = false;
-
-    const timer = window.setTimeout(() => {
-      nameInputRef.current?.focus();
-    }, 30);
-    return () => window.clearTimeout(timer);
   }, [open, editingProduct]);
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submittingRef.current) {
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+  useModalDialog({
+    open,
+    busy: isSaving,
+    onClose,
+    dialogRef,
+    initialFocusRef: nameInputRef,
+  });
 
   if (!open) {
     return null;
@@ -267,6 +258,7 @@ export function ProductFormModal({
       }}
     >
       <div
+        ref={dialogRef}
         className="modal-card"
         role="dialog"
         aria-modal="true"
@@ -369,10 +361,13 @@ export function ProductFormModal({
                 id="product-sale-price"
                 type="text"
                 inputMode="numeric"
+                maxLength={9}
                 className="input input--numeric"
                 value={salePriceInput}
                 onChange={(event) =>
-                  setSalePriceInput(event.target.value.replace(/[^\d]/g, ''))
+                  setSalePriceInput(
+                    event.target.value.replace(/[^\d]/g, '').slice(0, 9)
+                  )
                 }
                 placeholder="Ej: 2200"
                 required
@@ -393,16 +388,36 @@ export function ProductFormModal({
                 id="product-cost"
                 type="text"
                 inputMode="numeric"
+                maxLength={9}
                 className="input input--numeric"
                 value={costInput}
                 onChange={(event) =>
-                  setCostInput(event.target.value.replace(/[^\d]/g, ''))
+                  setCostInput(
+                    event.target.value.replace(/[^\d]/g, '').slice(0, 9)
+                  )
                 }
                 placeholder="Ej: 1450"
                 disabled={isSaving}
               />
               <span className="field-hint">
-                Opcional (0 si aún no registra costo)
+                {parsedSalePrice !== null &&
+                parsedSalePrice > 0 &&
+                parsedCost > 0 ? (
+                  parsedCost >= parsedSalePrice ? (
+                    <span className="text-danger-strong">
+                      Atención: el costo iguala o supera el precio de venta.
+                    </span>
+                  ) : (
+                    <>
+                      Margen estimado:{' '}
+                      <strong className="text-success-strong">
+                        {formatClp(parsedSalePrice - parsedCost)}
+                      </strong>
+                    </>
+                  )
+                ) : (
+                  'Opcional (0 si aún no registra costo)'
+                )}
               </span>
             </div>
           </div>

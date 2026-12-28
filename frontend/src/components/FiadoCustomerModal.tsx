@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { FiadoCustomer, FiadoCustomerPayload } from '../types/domain';
 import { formatClp, parseDigitsToInt } from '../utils/format';
+import { useModalDialog } from '../utils/useModalDialog';
 
 interface FiadoCustomerModalProps {
   open: boolean;
@@ -27,6 +28,7 @@ export function FiadoCustomerModal({
   const [isSaving, setIsSaving] = useState(false);
 
   const submittingRef = useRef(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -55,27 +57,15 @@ export function FiadoCustomerModal({
     setErrorMessage(null);
     setIsSaving(false);
     submittingRef.current = false;
-
-    const timer = window.setTimeout(() => {
-      nameInputRef.current?.focus();
-    }, 30);
-    return () => window.clearTimeout(timer);
   }, [open, editingCustomer]);
 
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !submittingRef.current) {
-        onClose();
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, onClose]);
+  useModalDialog({
+    open,
+    busy: isSaving,
+    onClose,
+    dialogRef,
+    initialFocusRef: nameInputRef,
+  });
 
   if (!open) {
     return null;
@@ -146,6 +136,7 @@ export function FiadoCustomerModal({
       }}
     >
       <div
+        ref={dialogRef}
         className="modal-card"
         role="dialog"
         aria-modal="true"

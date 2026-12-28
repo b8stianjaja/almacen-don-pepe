@@ -196,12 +196,13 @@ export function recordCashClose(
           closedAt
         );
     } catch (error) {
-      if (
-        error &&
-        typeof error === 'object' &&
-        'errstr' in error &&
-        String(error.errstr).includes('UNIQUE')
-      ) {
+      const errorText = [
+        error instanceof Error ? error.message : '',
+        error && typeof error === 'object' && 'errstr' in error
+          ? String(error.errstr)
+          : '',
+      ].join(' ');
+      if (errorText.includes('UNIQUE')) {
         throw new HttpError(
           409,
           `Ya existe un arqueo de caja oficial registrado para hoy (${bounds.businessDate}).`

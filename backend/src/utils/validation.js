@@ -8,20 +8,14 @@ export const PRODUCT_CATEGORIES = Object.freeze([
   'otros',
 ]);
 
-export const PRICING_MODES = Object.freeze([
+const PRICING_MODES = Object.freeze([
   'unit',
   'weight_g',
   'bundle',
   'pan',
 ]);
 
-export const PAYMENT_METHODS = Object.freeze(['cash', 'fiado']);
-
-export const FIADO_ENTRY_TYPES = Object.freeze([
-  'charge',
-  'payment',
-  'adjustment',
-]);
+const PAYMENT_METHODS = Object.freeze(['cash', 'fiado']);
 
 export const PURCHASE_SOURCE_TYPES = Object.freeze([
   'wholesale',
@@ -38,9 +32,11 @@ export const MERMA_REASONS = Object.freeze([
 
 export const STORE_TIME_ZONE = 'America/Santiago';
 
-export const ANALYTICS_ALLOWED_DAYS = Object.freeze([7, 30]);
+const ANALYTICS_ALLOWED_DAYS = Object.freeze([7, 30]);
 
 const MAX_PRODUCT_NAME_LENGTH = 120;
+const MAX_MISC_DESCRIPTION_LENGTH = 80;
+const DEFAULT_MISC_SALE_NAME = 'Producto vario';
 const MAX_OPERATOR_NAME_LENGTH = 60;
 const MAX_CUSTOMER_NAME_LENGTH = 120;
 const MAX_CUSTOMER_NOTE_LENGTH = 200;
@@ -54,7 +50,7 @@ const MAX_BARCODE_LENGTH = 64;
 const MAX_CLP_AMOUNT = 100_000_000;
 const MAX_GRAMS = 500_000;
 const MAX_QUANTITY = 10_000;
-export const MAX_BULK_GRAMS = 5_000_000;
+const MAX_BULK_GRAMS = 5_000_000;
 export const MAX_BULK_QUANTITY = 100_000;
 const MIN_CHILEAN_COIN_CLP = 10;
 const CHILEAN_ROUND_UP_THRESHOLD = 6;
@@ -622,10 +618,13 @@ export function validateSalePayload(body) {
     max: Number.MAX_SAFE_INTEGER,
   });
 
-  const productId = parseStrictInteger(body.productId, 'El producto', {
-    min: 1,
-    max: Number.MAX_SAFE_INTEGER,
-  });
+  if (body.isMisc !== undefined && typeof body.isMisc !== 'boolean') {
+    throw new HttpError(
+      400,
+      'El campo "isMisc" debe ser verdadero o falso.'
+    );
+  }
+  const isMisc = body.isMisc === true;
 
   const paymentMethod = body.paymentMethod ?? 'cash';
   if (
@@ -656,6 +655,51 @@ export function validateSalePayload(body) {
       'No corresponde asociar un vecino a una venta en efectivo.'
     );
   }
+
+  if (isMisc) {
+    if (
+      (body.productId !== undefined && body.productId !== null) ||
+      (body.quantity !== undefined && body.quantity !== null) ||
+      (body.grams !== undefined && body.grams !== null) ||
+      (body.requestedClp !== undefined && body.requestedClp !== null)
+    ) {
+      throw new HttpError(
+        400,
+        'Una venta de producto vario solo debe enviar monto en CLP y descripción opcional.'
+      );
+    }
+
+    const amountClp = parseStrictInteger(
+      body.amountClp,
+      'El monto del producto vario (CLP)',
+      { min: 1, max: MAX_CLP_AMOUNT }
+    );
+
+    const miscDescription =
+      normalizeOptionalText(
+        body.miscDescription,
+        'La descripción del producto vario',
+        MAX_MISC_DESCRIPTION_LENGTH
+      ) ?? DEFAULT_MISC_SALE_NAME;
+
+    return {
+      isMisc: true,
+      operatorId,
+      productId: null,
+      paymentMethod,
+      customerId,
+      quantity: null,
+      grams: null,
+      requestedClp: null,
+      amountClp,
+      miscDescription,
+    };
+  }
+
+  const productId = parseStrictInteger(body.productId, 'El producto', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
 
   const hasQuantity = body.quantity !== undefined && body.quantity !== null;
   const hasGrams = body.grams !== undefined && body.grams !== null;
@@ -693,6 +737,7 @@ export function validateSalePayload(body) {
     : null;
 
   return {
+    isMisc: false,
     operatorId,
     productId,
     paymentMethod,
@@ -700,6 +745,8 @@ export function validateSalePayload(body) {
     quantity,
     grams,
     requestedClp,
+    amountClp: null,
+    miscDescription: null,
   };
 }
 
@@ -988,15 +1035,22 @@ function getZonedDateParts(date, timeZone) {
   };
 }
 
+function compareZonedCalendarDate(parts, year, month, day) {
+  const actualDayUtc = Date.UTC(parts.year, parts.month - 1, parts.day);
+  const targetDayUtc = Date.UTC(year, month - 1, day);
+  return actualDayUtc - targetDayUtc;
+}
+
 /**
- * Converts a local calendar midnight (year, month, day 00:00:00) in the given IANA timezone
- * into its exact UTC Date, accounting for DST transitions.
+ * Finds the earliest UTC Date whose local calendar date in `timeZone` is (year, month, day).
+ * Handles both standard days, DST fall-back (25h day), and DST spring-forward where local
+ * 00:00:00 is skipped directly to 01:00:00 (as in America/Santiago).
  */
 function zonedMidnightToUtcDate(year, month, day, timeZone) {
   const targetLocalAsUtcMs = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
   let candidateMs = targetLocalAsUtcMs;
 
-  // Two passes stabilize exact offset even on DST transition midnight dates.
+  // Two offset passes converge immediately on non-transition days and fall-back days.
   for (let pass = 0; pass < 2; pass += 1) {
     const parts = getZonedDateParts(new Date(candidateMs), timeZone);
     const displayedAsUtcMs = Date.UTC(
@@ -1012,7 +1066,69 @@ function zonedMidnightToUtcDate(year, month, day, timeZone) {
     candidateMs = targetLocalAsUtcMs - offsetMs;
   }
 
-  return new Date(candidateMs);
+  // Fast path: verify candidateMs is the exact first second of (year, month, day).
+  const atCandidate = compareZonedCalendarDate(
+    getZonedDateParts(new Date(candidateMs), timeZone),
+    year,
+    month,
+    day
+  );
+  const oneSecondBefore = compareZonedCalendarDate(
+    getZonedDateParts(new Date(candidateMs - 1000), timeZone),
+    year,
+    month,
+    day
+  );
+  if (atCandidate === 0 && oneSecondBefore < 0) {
+    return new Date(candidateMs);
+  }
+
+  // DST spring-forward / boundary fallback: bracket [lowMs, highMs] and binary search to exact second.
+  const HOUR_MS = 3_600_000;
+  let lowMs = candidateMs;
+  let highMs = candidateMs;
+
+  while (
+    compareZonedCalendarDate(
+      getZonedDateParts(new Date(lowMs), timeZone),
+      year,
+      month,
+      day
+    ) >= 0
+  ) {
+    lowMs -= HOUR_MS;
+  }
+
+  while (
+    compareZonedCalendarDate(
+      getZonedDateParts(new Date(highMs), timeZone),
+      year,
+      month,
+      day
+    ) < 0
+  ) {
+    highMs += HOUR_MS;
+  }
+
+  let lowSec = Math.floor(lowMs / 1000);
+  let highSec = Math.ceil(highMs / 1000);
+
+  while (lowSec + 1 < highSec) {
+    const midSec = Math.floor((lowSec + highSec) / 2);
+    const cmp = compareZonedCalendarDate(
+      getZonedDateParts(new Date(midSec * 1000), timeZone),
+      year,
+      month,
+      day
+    );
+    if (cmp >= 0) {
+      highSec = midSec;
+    } else {
+      lowSec = midSec;
+    }
+  }
+
+  return new Date(highSec * 1000);
 }
 
 /**

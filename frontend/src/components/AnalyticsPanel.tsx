@@ -15,6 +15,8 @@ import {
   formatWeightSmart,
   PURCHASE_SOURCE_LABELS,
 } from '../utils/format';
+import { EmptyState } from './EmptyState';
+import { BoxIcon, ChartBarIcon, ReceiptIcon } from './Icons';
 
 export function AnalyticsPanel() {
   const [days, setDays] = useState<AnalyticsDays>(7);
@@ -150,6 +152,88 @@ export function AnalyticsPanel() {
 
       {data && (
         <>
+          {/* 0. Executive Summary Strip */}
+          <section
+            className="reports-kpi-grid analytics-summary-grid"
+            aria-label="Resumen ejecutivo del período"
+          >
+            <div className="kpi-card kpi-card--brand">
+              <span className="kpi-label">Ingresos ({data.days} días)</span>
+              <strong className="kpi-value">
+                {formatClp(data.marginTotals.revenueClp)}
+              </strong>
+              <span className="reports-kpi-meta tabular-nums">
+                {data.marginTotals.salesCount}{' '}
+                {data.marginTotals.salesCount === 1 ? 'venta' : 'ventas'}
+                {data.marginTotals.miscSalesCount > 0
+                  ? ` · incl. ${data.marginTotals.miscSalesCount} ${
+                      data.marginTotals.miscSalesCount === 1
+                        ? 'vario'
+                        : 'varios'
+                    }`
+                  : ''}
+              </span>
+            </div>
+
+            <div
+              className={`kpi-card ${
+                data.marginTotals.trueMarginClp < 0
+                  ? 'kpi-card--danger'
+                  : data.marginTotals.revenueClp > 0
+                    ? 'kpi-card--success'
+                    : ''
+              }`}
+            >
+              <span className="kpi-label">Margen real estimado</span>
+              <strong className="kpi-value">
+                {formatClp(data.marginTotals.trueMarginClp)}
+              </strong>
+              <span className="reports-kpi-meta tabular-nums">
+                {data.marginTotals.trueMarginPct !== null
+                  ? `${
+                      data.marginTotals.zeroCostSalesCount > 0 ? '~' : ''
+                    }${formatPercent(data.marginTotals.trueMarginPct)} sobre ventas${
+                      data.marginTotals.zeroCostSalesCount > 0
+                        ? ' (hay ítems sin costo)'
+                        : ''
+                    }`
+                  : 'Sin ventas en el período'}
+              </span>
+            </div>
+
+            <div
+              className={`kpi-card ${
+                data.marginTotals.mermaLossClp > 0 ? 'kpi-card--warning' : ''
+              }`}
+            >
+              <span className="kpi-label">Pérdida por merma</span>
+              <strong className="kpi-value">
+                {formatClp(data.marginTotals.mermaLossClp)}
+              </strong>
+              <span className="reports-kpi-meta tabular-nums">
+                {data.marginTotals.mermaCount}{' '}
+                {data.marginTotals.mermaCount === 1 ? 'registro' : 'registros'}
+                {data.marginTotals.zeroCostMermaCount > 0
+                  ? ` · ${data.marginTotals.zeroCostMermaCount} con costo $0`
+                  : ''}
+              </span>
+            </div>
+
+            <div className="kpi-card">
+              <span className="kpi-label">Hora punta</span>
+              <strong className="kpi-value">
+                {data.busiestHour ? `${data.busiestHour.label} hrs` : 'Sin datos'}
+              </strong>
+              <span className="reports-kpi-meta tabular-nums">
+                {data.busiestHour
+                  ? `${data.busiestHour.salesCount} ${
+                      data.busiestHour.salesCount === 1 ? 'venta' : 'ventas'
+                    } · ${formatClp(data.busiestHour.totalClp)}`
+                  : 'Sin ventas en el período'}
+              </span>
+            </div>
+          </section>
+
           {/* 1. True Margin by Category */}
           <section className="panel">
             <div className="reports-section-header">
@@ -164,116 +248,244 @@ export function AnalyticsPanel() {
               </div>
             </div>
 
-            <div className="table-scroll">
-              <table className="catalog-table">
-                <thead>
-                  <tr>
-                    <th>Categoría</th>
-                    <th className="col-num">Ventas</th>
-                    <th className="col-num">Ingresos</th>
-                    <th className="col-num">Costo ventas</th>
-                    <th className="col-num">Merma</th>
-                    <th className="col-num">Margen bruto</th>
-                    <th className="col-num">Margen real</th>
-                    <th className="col-num">% Real</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.marginByCategory.map((row) => {
-                    const marginTone =
-                      row.trueMarginClp < 0
-                        ? 'danger'
-                        : row.revenueClp === 0
-                          ? 'neutral'
-                          : 'ok';
-                    return (
-                      <tr
-                        key={row.category}
-                        className={row.isProduce ? 'produce-highlight-row' : ''}
-                      >
-                        <td>
-                          <strong>{CATEGORY_LABELS[row.category]}</strong>{' '}
-                          {row.isProduce && (
-                            <span className="pill pill--warning">Fresco</span>
-                          )}
-                        </td>
-                        <td className="col-num">{row.salesCount}</td>
-                        <td className="col-num">{formatClp(row.revenueClp)}</td>
-                        <td className="col-num">
-                          {formatClp(row.costOfGoodsClp)}
-                        </td>
-                        <td className="col-num">
-                          {row.mermaLossClp > 0 ? (
-                            <span className="text-danger-strong">
-                              -{formatClp(row.mermaLossClp)} ({row.mermaCount})
-                            </span>
-                          ) : (
-                            '$0'
-                          )}
-                        </td>
-                        <td className="col-num">
-                          {formatClp(row.grossMarginClp)}
-                        </td>
-                        <td className="col-num">
-                          <strong
+            {data.marginTotals.salesCount === 0 &&
+            data.marginTotals.mermaCount === 0 ? (
+              <EmptyState
+                icon={<ChartBarIcon size={20} />}
+                title={`Sin ventas ni mermas en los últimos ${data.days} días`}
+                description="Al registrar ventas en el mostrador y compras o mermas en Inventario, aquí verás cuánto gana realmente cada categoría."
+                compact
+              />
+            ) : (
+              <>
+                {(data.marginTotals.catalogZeroCostSalesCount > 0 ||
+                  data.marginTotals.miscSalesCount > 0 ||
+                  data.marginTotals.zeroCostMermaCount > 0) && (
+                  <div className="analytics-callout" role="note">
+                    <strong>Nota sobre el cálculo de márgenes:</strong>
+                    <ul className="analytics-callout-list">
+                      {data.marginTotals.catalogZeroCostSalesCount > 0 && (
+                        <li>
+                          <strong>
+                            {data.marginTotals.catalogZeroCostSalesCount}{' '}
+                            {data.marginTotals.catalogZeroCostSalesCount === 1
+                              ? 'venta'
+                              : 'ventas'}{' '}
+                            del catálogo (
+                            {formatClp(
+                              data.marginTotals.catalogZeroCostRevenueClp
+                            )}
+                            )
+                          </strong>{' '}
+                          se registraron con costo <strong>$0</strong>, por lo
+                          que su margen aparece más alto que el real. Agregue el
+                          costo en <strong>Catálogo</strong> o registre compras
+                          en <strong>Inventario</strong>.
+                        </li>
+                      )}
+                      {data.marginTotals.miscSalesCount > 0 && (
+                        <li>
+                          Se incluyen{' '}
+                          <strong>
+                            {data.marginTotals.miscSalesCount}{' '}
+                            {data.marginTotals.miscSalesCount === 1
+                              ? 'venta'
+                              : 'ventas'}{' '}
+                            de Producto vario (
+                            {formatClp(data.marginTotals.miscRevenueClp)})
+                          </strong>{' '}
+                          en la categoría <strong>Otros</strong> (sin costo
+                          asignado).
+                        </li>
+                      )}
+                      {data.marginTotals.zeroCostMermaCount > 0 && (
+                        <li>
+                          <strong>
+                            {data.marginTotals.zeroCostMermaCount}{' '}
+                            {data.marginTotals.zeroCostMermaCount === 1
+                              ? 'registro'
+                              : 'registros'}{' '}
+                            de merma
+                          </strong>{' '}
+                          tenían costo <strong>$0</strong>; su pérdida en CLP
+                          está subestimada.
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="table-scroll">
+                  <table className="catalog-table">
+                    <thead>
+                      <tr>
+                        <th>Categoría</th>
+                        <th className="col-num">Ventas</th>
+                        <th className="col-num">Ingresos</th>
+                        <th className="col-num">Costo ventas</th>
+                        <th className="col-num">Merma</th>
+                        <th className="col-num">Margen bruto</th>
+                        <th className="col-num">Margen real</th>
+                        <th className="col-num">% Real</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.marginByCategory.map((row) => {
+                        const marginTone =
+                          row.trueMarginClp < 0
+                            ? 'danger'
+                            : row.revenueClp === 0
+                              ? 'neutral'
+                              : 'ok';
+                        const hasZeroCostSales = row.zeroCostSalesCount > 0;
+                        return (
+                          <tr
+                            key={row.category}
                             className={
-                              marginTone === 'danger'
-                                ? 'text-danger-strong'
-                                : ''
+                              row.isProduce ? 'produce-highlight-row' : ''
                             }
                           >
-                            {formatClp(row.trueMarginClp)}
+                            <td>
+                              <div className="cell-product-name">
+                                <div className="cell-badges">
+                                  <strong>
+                                    {CATEGORY_LABELS[row.category]}
+                                  </strong>
+                                  {row.isProduce && (
+                                    <span className="pill pill--warning">
+                                      Fresco
+                                    </span>
+                                  )}
+                                  {row.catalogZeroCostSalesCount > 0 && (
+                                    <span
+                                      className="pill pill--warning"
+                                      title={`${row.catalogZeroCostSalesCount} ventas del catálogo sin costo (${formatClp(row.catalogZeroCostRevenueClp)})`}
+                                    >
+                                      Sin costo:{' '}
+                                      {formatClp(row.catalogZeroCostRevenueClp)}
+                                    </span>
+                                  )}
+                                  {row.miscSalesCount > 0 && (
+                                    <span
+                                      className="pill pill--info"
+                                      title={`${row.miscSalesCount} ventas de Producto vario (${formatClp(row.miscRevenueClp)})`}
+                                    >
+                                      Incl. vario:{' '}
+                                      {formatClp(row.miscRevenueClp)}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="col-num">{row.salesCount}</td>
+                            <td className="col-num">
+                              {formatClp(row.revenueClp)}
+                            </td>
+                            <td className="col-num">
+                              {formatClp(row.costOfGoodsClp)}
+                            </td>
+                            <td className="col-num">
+                              {row.mermaLossClp > 0 ? (
+                                <span className="text-danger-strong">
+                                  -{formatClp(row.mermaLossClp)} (
+                                  {row.mermaCount})
+                                </span>
+                              ) : row.mermaCount > 0 ? (
+                                <span
+                                  className="text-warning-strong"
+                                  title="Merma registrada en producto con costo $0"
+                                >
+                                  $0 ({row.mermaCount})
+                                </span>
+                              ) : (
+                                '$0'
+                              )}
+                            </td>
+                            <td className="col-num">
+                              {formatClp(row.grossMarginClp)}
+                            </td>
+                            <td className="col-num">
+                              <strong
+                                className={
+                                  marginTone === 'danger'
+                                    ? 'text-danger-strong'
+                                    : ''
+                                }
+                              >
+                                {formatClp(row.trueMarginClp)}
+                              </strong>
+                            </td>
+                            <td
+                              className="col-num"
+                              title={
+                                hasZeroCostSales
+                                  ? 'Porcentaje aproximado: incluye ventas sin costo registrado.'
+                                  : undefined
+                              }
+                            >
+                              {row.trueMarginPct !== null
+                                ? `${hasZeroCostSales ? '~' : ''}${formatPercent(row.trueMarginPct)}`
+                                : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                    <tfoot>
+                      <tr className="table-totals-row">
+                        <td>
+                          <strong>Total ({data.days} días)</strong>
+                        </td>
+                        <td className="col-num">
+                          <strong>{data.marginTotals.salesCount}</strong>
+                        </td>
+                        <td className="col-num">
+                          <strong>
+                            {formatClp(data.marginTotals.revenueClp)}
                           </strong>
                         </td>
                         <td className="col-num">
-                          {formatPercent(row.trueMarginPct)}
+                          <strong>
+                            {formatClp(data.marginTotals.costOfGoodsClp)}
+                          </strong>
+                        </td>
+                        <td className="col-num">
+                          <strong>
+                            {data.marginTotals.mermaLossClp > 0
+                              ? `-${formatClp(data.marginTotals.mermaLossClp)}`
+                              : '$0'}
+                          </strong>
+                        </td>
+                        <td className="col-num">
+                          <strong>
+                            {formatClp(data.marginTotals.grossMarginClp)}
+                          </strong>
+                        </td>
+                        <td className="col-num">
+                          <strong>
+                            {formatClp(data.marginTotals.trueMarginClp)}
+                          </strong>
+                        </td>
+                        <td
+                          className="col-num"
+                          title={
+                            data.marginTotals.zeroCostSalesCount > 0
+                              ? 'Porcentaje aproximado: incluye ventas sin costo registrado.'
+                              : undefined
+                          }
+                        >
+                          <strong>
+                            {data.marginTotals.trueMarginPct !== null
+                              ? `${data.marginTotals.zeroCostSalesCount > 0 ? '~' : ''}${formatPercent(data.marginTotals.trueMarginPct)}`
+                              : '—'}
+                          </strong>
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-                <tfoot>
-                  <tr className="table-totals-row">
-                    <td>
-                      <strong>Total ({data.days} días)</strong>
-                    </td>
-                    <td className="col-num">
-                      <strong>{data.marginTotals.salesCount}</strong>
-                    </td>
-                    <td className="col-num">
-                      <strong>{formatClp(data.marginTotals.revenueClp)}</strong>
-                    </td>
-                    <td className="col-num">
-                      <strong>
-                        {formatClp(data.marginTotals.costOfGoodsClp)}
-                      </strong>
-                    </td>
-                    <td className="col-num">
-                      <strong>
-                        {data.marginTotals.mermaLossClp > 0
-                          ? `-${formatClp(data.marginTotals.mermaLossClp)}`
-                          : '$0'}
-                      </strong>
-                    </td>
-                    <td className="col-num">
-                      <strong>
-                        {formatClp(data.marginTotals.grossMarginClp)}
-                      </strong>
-                    </td>
-                    <td className="col-num">
-                      <strong>
-                        {formatClp(data.marginTotals.trueMarginClp)}
-                      </strong>
-                    </td>
-                    <td className="col-num">
-                      <strong>
-                        {formatPercent(data.marginTotals.trueMarginPct)}
-                      </strong>
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+                    </tfoot>
+                  </table>
+                </div>
+              </>
+            )}
           </section>
 
           {/* 2. Top Sellers */}
@@ -284,88 +496,168 @@ export function AnalyticsPanel() {
                   Productos más vendidos ({data.days} días)
                 </h3>
                 <p className="panel-subtitle">
-                  Ranking separado por ingresos ($), cantidad de unidades/atados
+                  Ranking de productos del catálogo por ingresos ($), unidades/atados
                   y kilos vendidos.
                 </p>
               </div>
             </div>
 
-            <div className="top-sellers-grid">
-              <div className="subpanel">
-                <h4 className="subpanel-title">Por ingresos ($)</h4>
-                {data.topSellers.byRevenue.length === 0 ? (
-                  <p className="empty-inline">Sin ventas en este período.</p>
-                ) : (
-                  <ol className="ranked-list">
-                    {data.topSellers.byRevenue.map((item) => (
-                      <li key={`rev-${item.productId}`} className="ranked-item">
-                        <div>
-                          <strong>{item.productName}</strong>
-                          <div className="table-subtext">
-                            {CATEGORY_LABELS[item.category]} · {item.salesCount}{' '}
-                            {item.salesCount === 1 ? 'venta' : 'ventas'}
-                          </div>
-                        </div>
-                        <strong className="tabular-nums">
-                          {formatClp(item.totalRevenueClp)}
-                        </strong>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-              </div>
+            {data.topSellers.byRevenue.length === 0 &&
+            data.topSellers.byUnits.length === 0 &&
+            data.topSellers.byWeight.length === 0 ? (
+              <EmptyState
+                icon={<ReceiptIcon size={20} />}
+                title={`Sin ventas de catálogo en los últimos ${data.days} días`}
+                description={
+                  data.marginTotals.miscSalesCount > 0
+                    ? `En este período solo hay ${data.marginTotals.miscSalesCount} ${
+                        data.marginTotals.miscSalesCount === 1
+                          ? 'venta'
+                          : 'ventas'
+                      } de Producto vario (${formatClp(
+                        data.marginTotals.miscRevenueClp
+                      )}). Las ventas de productos del catálogo aparecerán aquí.`
+                    : 'A medida que registres ventas en el mostrador rápido, aquí aparecerán los productos que más ingresos, unidades y kilos mueven.'
+                }
+                compact
+              />
+            ) : (
+              <>
+                <div className="top-sellers-grid">
+                  <div className="subpanel">
+                    <h4 className="subpanel-title">Por ingresos ($)</h4>
+                    {data.topSellers.byRevenue.length === 0 ? (
+                      <p className="empty-inline">Sin ventas en este período.</p>
+                    ) : (
+                      <ol className="ranked-list">
+                        {data.topSellers.byRevenue.map((item, idx) => (
+                          <li
+                            key={`rev-${item.productId}`}
+                            className="ranked-item"
+                          >
+                            <div className="ranked-item-left">
+                              <span
+                                className={`ranked-rank-badge ${
+                                  idx === 0 ? 'ranked-rank-badge--top' : ''
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <div>
+                                <strong>{item.productName}</strong>
+                                <div className="table-subtext">
+                                  {CATEGORY_LABELS[item.category]} ·{' '}
+                                  {item.salesCount}{' '}
+                                  {item.salesCount === 1 ? 'venta' : 'ventas'}
+                                </div>
+                              </div>
+                            </div>
+                            <strong className="tabular-nums">
+                              {formatClp(item.totalRevenueClp)}
+                            </strong>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
 
-              <div className="subpanel">
-                <h4 className="subpanel-title">Por unidades / atados</h4>
-                {data.topSellers.byUnits.length === 0 ? (
-                  <p className="empty-inline">
-                    Sin ventas por unidad o atado en este período.
+                  <div className="subpanel">
+                    <h4 className="subpanel-title">Por unidades / atados</h4>
+                    {data.topSellers.byUnits.length === 0 ? (
+                      <p className="empty-inline">
+                        Sin ventas por unidad o atado en este período.
+                      </p>
+                    ) : (
+                      <ol className="ranked-list">
+                        {data.topSellers.byUnits.map((item, idx) => (
+                          <li
+                            key={`unit-${item.productId}`}
+                            className="ranked-item"
+                          >
+                            <div className="ranked-item-left">
+                              <span
+                                className={`ranked-rank-badge ${
+                                  idx === 0 ? 'ranked-rank-badge--top' : ''
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <div>
+                                <strong>{item.productName}</strong>
+                                <div className="table-subtext tabular-nums">
+                                  {formatClp(item.totalRevenueClp)}
+                                </div>
+                              </div>
+                            </div>
+                            <strong className="tabular-nums">
+                              {formatStockAmount(
+                                item.totalQuantity,
+                                item.pricingMode
+                              )}
+                            </strong>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+
+                  <div className="subpanel">
+                    <h4 className="subpanel-title">Por peso (kg / g)</h4>
+                    {data.topSellers.byWeight.length === 0 ? (
+                      <p className="empty-inline">
+                        Sin ventas por peso en este período.
+                      </p>
+                    ) : (
+                      <ol className="ranked-list">
+                        {data.topSellers.byWeight.map((item, idx) => (
+                          <li
+                            key={`kg-${item.productId}`}
+                            className="ranked-item"
+                          >
+                            <div className="ranked-item-left">
+                              <span
+                                className={`ranked-rank-badge ${
+                                  idx === 0 ? 'ranked-rank-badge--top' : ''
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <div>
+                                <strong>{item.productName}</strong>
+                                <div className="table-subtext tabular-nums">
+                                  {formatClp(item.totalRevenueClp)}
+                                </div>
+                              </div>
+                            </div>
+                            <strong className="tabular-nums">
+                              {formatWeightSmart(item.totalGrams)}
+                            </strong>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                </div>
+
+                {data.marginTotals.miscSalesCount > 0 && (
+                  <p className="analytics-misc-note tabular-nums">
+                    Además se registraron{' '}
+                    <strong>
+                      {data.marginTotals.miscSalesCount}{' '}
+                      {data.marginTotals.miscSalesCount === 1
+                        ? 'venta'
+                        : 'ventas'}{' '}
+                      de Producto vario
+                    </strong>{' '}
+                    por{' '}
+                    <strong>
+                      {formatClp(data.marginTotals.miscRevenueClp)}
+                    </strong>{' '}
+                    (no aparecen en el ranking por producto de catálogo).
                   </p>
-                ) : (
-                  <ol className="ranked-list">
-                    {data.topSellers.byUnits.map((item) => (
-                      <li key={`unit-${item.productId}`} className="ranked-item">
-                        <div>
-                          <strong>{item.productName}</strong>
-                          <div className="table-subtext tabular-nums">
-                            {formatClp(item.totalRevenueClp)}
-                          </div>
-                        </div>
-                        <strong className="tabular-nums">
-                          {formatStockAmount(
-                            item.totalQuantity,
-                            item.pricingMode
-                          )}
-                        </strong>
-                      </li>
-                    ))}
-                  </ol>
                 )}
-              </div>
-
-              <div className="subpanel">
-                <h4 className="subpanel-title">Por peso (kg / g)</h4>
-                {data.topSellers.byWeight.length === 0 ? (
-                  <p className="empty-inline">Sin ventas por peso en este período.</p>
-                ) : (
-                  <ol className="ranked-list">
-                    {data.topSellers.byWeight.map((item) => (
-                      <li key={`kg-${item.productId}`} className="ranked-item">
-                        <div>
-                          <strong>{item.productName}</strong>
-                          <div className="table-subtext tabular-nums">
-                            {formatClp(item.totalRevenueClp)}
-                          </div>
-                        </div>
-                        <strong className="tabular-nums">
-                          {formatWeightSmart(item.totalGrams)}
-                        </strong>
-                      </li>
-                    ))}
-                  </ol>
-                )}
-              </div>
-            </div>
+              </>
+            )}
           </section>
 
           {/* 3. Peak Hours */}
@@ -381,21 +673,26 @@ export function AnalyticsPanel() {
                     : 'Aún no hay ventas registradas en este período.'}
                 </p>
               </div>
-              <button
-                type="button"
-                className="btn btn--secondary btn--sm"
-                onClick={() => setShowAllHours((prev) => !prev)}
-              >
-                {showAllHours
-                  ? 'Ver solo horas con ventas'
-                  : 'Mostrar las 24 horas'}
-              </button>
+              {maxHourSalesCount > 0 && (
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  onClick={() => setShowAllHours((prev) => !prev)}
+                >
+                  {showAllHours
+                    ? 'Ver solo horas con ventas'
+                    : 'Mostrar las 24 horas'}
+                </button>
+              )}
             </div>
 
             {visibleHours.length === 0 ? (
-              <p className="empty-inline">
-                No hay ventas registradas para mostrar distribución horaria.
-              </p>
+              <EmptyState
+                icon={<ChartBarIcon size={20} />}
+                title="Sin distribución horaria todavía"
+                description="Registra ventas para descubrir en qué horarios del día tiene más movimiento tu almacén."
+                compact
+              />
             ) : (
               <div className="peak-hours-list">
                 {visibleHours.map((bucket) => {
@@ -414,18 +711,25 @@ export function AnalyticsPanel() {
                         isBusiest ? 'peak-hour-row--peak' : ''
                       }`}
                     >
-                      <span className="peak-hour-label">{bucket.label}</span>
+                      <span className="peak-hour-label">
+                        {bucket.label}
+                        {isBusiest && (
+                          <span className="pill pill--info">Punta</span>
+                        )}
+                      </span>
                       <div className="peak-hour-bar-track" aria-hidden="true">
                         <div
                           className="peak-hour-bar-fill"
                           style={{ width: `${widthPct}%` }}
                         />
                       </div>
-                      <span className="peak-hour-stats tabular-nums">
+                      <span className="peak-hour-count tabular-nums">
                         <strong>{bucket.salesCount}</strong>{' '}
-                        {bucket.salesCount === 1 ? 'venta' : 'ventas'} ·{' '}
-                        {formatClp(bucket.totalClp)}
+                        {bucket.salesCount === 1 ? 'venta' : 'ventas'}
                       </span>
+                      <strong className="peak-hour-revenue tabular-nums">
+                        {formatClp(bucket.totalClp)}
+                      </strong>
                     </div>
                   );
                 })}
@@ -449,10 +753,20 @@ export function AnalyticsPanel() {
             </div>
 
             {data.priceCreep.length === 0 ? (
-              <p className="empty-inline">
-                Aún no hay productos con al menos 2 compras registradas para
-                comparar evolución de costos.
-              </p>
+              <EmptyState
+                icon={<BoxIcon size={20} />}
+                title="Aún no hay suficientes compras para comparar"
+                description={
+                  data.singlePurchaseProductCount > 0
+                    ? `Tienes ${data.singlePurchaseProductCount} ${
+                        data.singlePurchaseProductCount === 1
+                          ? 'producto'
+                          : 'productos'
+                      } con 1 compra registrada. Al anotar una segunda compra del mismo producto en Inventario verás cuánto subió o bajó su costo.`
+                    : 'Cuando un producto tenga 2 o más compras registradas en Inventario, aquí verás cuánto subió o bajó su costo en feria o proveedor.'
+                }
+                compact
+              />
             ) : (
               <div className="table-scroll">
                 <table className="catalog-table">
@@ -474,12 +788,40 @@ export function AnalyticsPanel() {
                           : item.changeClp < 0
                             ? 'ok'
                             : 'neutral';
+                      const costSqueezesPrice =
+                        item.productActive &&
+                        item.currentSalePriceClp !== null &&
+                        item.latestUnitCostClp >= item.currentSalePriceClp;
                       return (
                         <tr key={item.productId}>
                           <td>
-                            <strong>{item.productName}</strong>
-                            <div className="table-subtext">
-                              {CATEGORY_LABELS[item.category]}
+                            <div className="cell-product-name">
+                              <div className="cell-badges">
+                                <strong>{item.productName}</strong>
+                                {costSqueezesPrice &&
+                                  item.currentSalePriceClp !== null && (
+                                    <span
+                                      className="pill pill--danger"
+                                      title={`Último costo (${formatClp(item.latestUnitCostClp)}) iguala o supera el precio de venta vigente (${formatClp(item.currentSalePriceClp)})`}
+                                    >
+                                      Revisar precio
+                                    </span>
+                                  )}
+                                {!item.productActive && (
+                                  <span className="pill pill--muted">
+                                    Inactivo
+                                  </span>
+                                )}
+                              </div>
+                              <div className="table-subtext">
+                                {CATEGORY_LABELS[item.category]}
+                                {item.currentSalePriceClp !== null
+                                  ? ` · Venta actual: ${formatPriceWithUnit(
+                                      item.currentSalePriceClp,
+                                      item.pricingMode
+                                    )}`
+                                  : ''}
+                              </div>
                             </div>
                           </td>
                           <td className="col-num">{item.purchaseCount}</td>

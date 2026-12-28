@@ -24,8 +24,11 @@ import {
   formatSignedClp,
 } from '../utils/format';
 import { ConfirmModal } from './ConfirmModal';
+import { EmptyState } from './EmptyState';
 import { FiadoCustomerModal } from './FiadoCustomerModal';
 import { FiadoEntryModal } from './FiadoEntryModal';
+import { BookUserIcon, PlusIcon, ReceiptIcon } from './Icons';
+import { useToast } from './ToastContext';
 
 interface FiadoViewProps {
   customers: FiadoCustomer[];
@@ -52,6 +55,7 @@ export function FiadoView({
   onRequestOperatorPin,
   onCustomersChanged,
 }: FiadoViewProps) {
+  const { toastSuccess } = useToast();
   const [searchTerm, setSearchTerm] = useState('');
   const [balanceFilter, setBalanceFilter] = useState<BalanceFilter>('all');
   const [showInactive, setShowInactive] = useState(false);
@@ -80,9 +84,22 @@ export function FiadoView({
     customer: FiadoCustomer;
   } | null>(null);
   const [isConfirmBusy, setIsConfirmBusy] = useState(false);
+  const [reactivatingId, setReactivatingId] = useState<number | null>(null);
+  const reactivatingRef = useRef(false);
 
-  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!activeOperator) {
+      setEntryModalMode(null);
+    }
+  }, [activeOperator?.id, activeOperator]);
+
+  const resetFilters = () => {
+    setSearchTerm('');
+    setBalanceFilter('all');
+    setShowInactive(false);
+  };
 
   const ledgerControllerRef = useRef<AbortController | null>(null);
   const ledgerReqIdRef = useRef(0);
@@ -214,39 +231,55 @@ export function FiadoView({
     editingId: number | null
   ) => {
     setFeedbackError(null);
-    setFeedbackSuccess(null);
 
     if (editingId === null) {
       const created = await createFiadoCustomer(payload);
       await onCustomersChanged();
       setSelectedCustomerId(created.id);
-      setFeedbackSuccess(`Vecino "${created.name}" agregado a Fiado vecinos.`);
+      toastSuccess(
+        'Vecino agregado',
+        `"${created.name}" ya está disponible en Fiado vecinos.`
+      );
     } else {
       const updated = await updateFiadoCustomer(editingId, payload);
       await onCustomersChanged();
       if (selectedCustomerId === updated.id) {
         await loadCustomerLedger(updated.id);
       }
-      setFeedbackSuccess(`Ficha de "${updated.name}" actualizada.`);
+      toastSuccess('Ficha actualizada', `Cambios guardados para "${updated.name}".`);
     }
   };
 
   const handleReactivateCustomer = async (customer: FiadoCustomer) => {
+    if (reactivatingRef.current) {
+      return;
+    }
+    reactivatingRef.current = true;
+    setReactivatingId(customer.id);
     setFeedbackError(null);
-    setFeedbackSuccess(null);
     try {
       await patchFiadoCustomerStatus(customer.id, true);
-      await onCustomersChanged();
-      if (selectedCustomerId === customer.id) {
-        await loadCustomerLedger(customer.id);
+      toastSuccess('Vecino reactivado', `"${customer.name}" habilitado para fiado.`);
+      try {
+        await onCustomersChanged();
+        if (selectedCustomerId === customer.id) {
+          await loadCustomerLedger(customer.id);
+        }
+      } catch (refreshError) {
+        console.error('Error al refrescar vecinos tras reactivar:', refreshError);
+        setFeedbackError(
+          'El vecino fue reactivado, pero no se pudo refrescar la pantalla. Recargue para verlo.'
+        );
       }
-      setFeedbackSuccess(`Vecino "${customer.name}" reactivado.`);
     } catch (error) {
       setFeedbackError(
         error instanceof Error
           ? error.message
           : 'No se pudo reactivar al vecino.'
       );
+    } finally {
+      reactivatingRef.current = false;
+      setReactivatingId(null);
     }
   };
 
@@ -257,29 +290,38 @@ export function FiadoView({
 
     setIsConfirmBusy(true);
     setFeedbackError(null);
-    setFeedbackSuccess(null);
 
     try {
       if (confirmAction.type === 'deactivate') {
         await patchFiadoCustomerStatus(confirmAction.customer.id, false);
-        await onCustomersChanged();
-        if (selectedCustomerId === confirmAction.customer.id) {
-          await loadCustomerLedger(confirmAction.customer.id);
-        }
-        setFeedbackSuccess(
-          `Vecino "${confirmAction.customer.name}" desactivado. Podrá seguir viendo su historial activando "Mostrar inactivos".`
+        toastSuccess(
+          'Vecino desactivado',
+          `"${confirmAction.customer.name}" conserva su historial completo.`
         );
       } else {
         await deleteFiadoCustomer(confirmAction.customer.id);
-        await onCustomersChanged();
         if (selectedCustomerId === confirmAction.customer.id) {
           setSelectedCustomerId(null);
         }
-        setFeedbackSuccess(
-          `Vecino "${confirmAction.customer.name}" eliminado.`
+        toastSuccess(
+          'Vecino eliminado',
+          `"${confirmAction.customer.name}" fue eliminado de la libreta.`
         );
       }
+      const targetId = confirmAction.customer.id;
+      const wasDeactivate = confirmAction.type === 'deactivate';
       setConfirmAction(null);
+      try {
+        await onCustomersChanged();
+        if (wasDeactivate && selectedCustomerId === targetId) {
+          await loadCustomerLedger(targetId);
+        }
+      } catch (refreshError) {
+        console.error('Error al refrescar libreta tras actualizar vecino:', refreshError);
+        setFeedbackError(
+          'El cambio se guardó correctamente, pero no se pudo refrescar la pantalla. Recargue para verlo.'
+        );
+      }
     } catch (error) {
       setFeedbackError(
         error instanceof Error
@@ -294,18 +336,16 @@ export function FiadoView({
 
   const handleCreateLedgerEntry = async (payload: CreateFiadoEntryPayload) => {
     setFeedbackError(null);
-    setFeedbackSuccess(null);
 
     const response = await createFiadoEntry(payload);
 
     const actionWord =
-      payload.entryType === 'payment' ? 'Abono registrado' : 'Ajuste registrado';
-    setFeedbackSuccess(
-      `${actionWord} para ${response.customer.name} (${formatSignedClp(
-        response.entry.amountClp
-      )}) · Nuevo saldo: ${formatFiadoBalanceLabel(
+      payload.entryType === 'payment' ? 'Abono guardado' : 'Ajuste guardado';
+    toastSuccess(
+      `${actionWord}: ${formatSignedClp(response.entry.amountClp)}`,
+      `${response.customer.name} · Nuevo saldo: ${formatFiadoBalanceLabel(
         response.customer.currentBalanceClp
-      )}.`
+      )}`
     );
 
     // Refresh list and ledger without rejecting the already-committed modal submit.
@@ -356,11 +396,6 @@ export function FiadoView({
         </div>
       </section>
 
-      {feedbackSuccess && (
-        <div className="alert alert--success alert--no-top" role="status">
-          {feedbackSuccess}
-        </div>
-      )}
       {feedbackError && (
         <div className="alert alert--error alert--no-top" role="alert">
           {feedbackError}
@@ -388,7 +423,8 @@ export function FiadoView({
                 setCustomerModalOpen(true);
               }}
             >
-              + Nuevo vecino
+              <PlusIcon size={15} />
+              <span>Nuevo vecino</span>
             </button>
           </div>
 
@@ -444,14 +480,28 @@ export function FiadoView({
 
           {isLoading ? (
             <p className="empty-inline">Cargando vecinos…</p>
+          ) : customers.length === 0 ? (
+            <EmptyState
+              icon={<BookUserIcon size={22} />}
+              title="Aún no hay vecinos registrados"
+              description="Agrega a tus vecinos de confianza para llevar su libreta digital con saldos y abonos."
+              actionLabel="Agregar primer vecino"
+              onAction={() => {
+                setEditingCustomer(null);
+                setCustomerModalOpen(true);
+              }}
+              compact
+            />
           ) : visibleCustomers.length === 0 ? (
-            <div className="empty-fiado-list">
-              <p className="empty-inline">
-                {customers.length === 0
-                  ? 'Todavía no hay vecinos registrados. Agregue su primer vecino con "+ Nuevo vecino".'
-                  : 'No hay vecinos que coincidan con el filtro actual.'}
-              </p>
-            </div>
+            <EmptyState
+              icon={<BookUserIcon size={20} />}
+              title="Sin coincidencias en el filtro"
+              description="Prueba con otro nombre o limpia los filtros para ver a todos tus vecinos."
+              actionLabel="Limpiar filtros"
+              actionTone="secondary"
+              onAction={resetFilters}
+              compact
+            />
           ) : (
             <ul className="neighbor-list">
               {visibleCustomers.map((customer) => {
@@ -536,19 +586,34 @@ export function FiadoView({
 
         {/* Right: Neighbor Detail & Immutable Ledger */}
         <section
-          className="panel fiado-detail-panel"
+          className="panel"
           aria-label="Detalle y libreta del vecino"
         >
           {!selectedCustomer ? (
-            <div className="empty-calculator">
-              <p className="empty-calculator-title">
-                Seleccione un vecino de la lista
-              </p>
-              <p className="empty-calculator-subtitle">
-                Aquí podrá ver su libreta inmutable, registrar abonos y aplicar
-                ajustes compensatorios con respaldo del operador.
-              </p>
-            </div>
+            <EmptyState
+              icon={<BookUserIcon size={24} />}
+              title={
+                customers.length === 0
+                  ? 'Tu libreta de fiado está lista'
+                  : 'Seleccione un vecino de la lista'
+              }
+              description={
+                customers.length === 0
+                  ? 'Al agregar un vecino verás aquí su saldo vigente, historial inmutable, abonos y ajustes con respaldo del operador.'
+                  : 'Aquí podrás ver su libreta inmutable, registrar abonos y aplicar ajustes compensatorios con respaldo del operador.'
+              }
+              actionLabel={
+                customers.length === 0 ? 'Agregar primer vecino' : undefined
+              }
+              onAction={
+                customers.length === 0
+                  ? () => {
+                      setEditingCustomer(null);
+                      setCustomerModalOpen(true);
+                    }
+                  : undefined
+              }
+            />
           ) : (
             <div className="fiado-detail-content">
               <div className="fiado-detail-header">
@@ -585,6 +650,7 @@ export function FiadoView({
                   >
                     Editar
                   </button>
+                  <span className="row-actions-divider" aria-hidden="true" />
                   {selectedCustomer.active ? (
                     <button
                       type="button"
@@ -605,8 +671,11 @@ export function FiadoView({
                       onClick={() =>
                         void handleReactivateCustomer(selectedCustomer)
                       }
+                      disabled={reactivatingId !== null}
                     >
-                      Reactivar
+                      {reactivatingId === selectedCustomer.id
+                        ? 'Reactivando…'
+                        : 'Reactivar'}
                     </button>
                   )}
                   {selectedCustomer.entryCount === 0 && (
@@ -628,7 +697,13 @@ export function FiadoView({
 
               {/* Balance & Aging Grid */}
               <div className="fiado-metrics-grid">
-                <div className="fiado-metric-box">
+                <div
+                  className={`fiado-metric-box fiado-metric-box--hero ${
+                    selectedCustomer.currentBalanceClp > 0
+                      ? 'fiado-metric-box--hero-owing'
+                      : 'fiado-metric-box--hero-clear'
+                  }`}
+                >
                   <span className="fiado-metric-label">Saldo actual</span>
                   <strong
                     className={`fiado-metric-value ${
@@ -737,33 +812,30 @@ export function FiadoView({
                 Historial de movimientos ({ledgerEntries.length})
               </h3>
 
-              <div className="table-scroll">
-                <table className="catalog-table ledger-table">
-                  <thead>
-                    <tr>
-                      <th>Fecha y hora</th>
-                      <th>Tipo</th>
-                      <th>Detalle / nota</th>
-                      <th>Operador</th>
-                      <th className="col-num">Monto</th>
-                      <th className="col-num">Saldo</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {isLoadingLedger ? (
+              {isLoadingLedger ? (
+                <p className="empty-inline">Cargando movimientos…</p>
+              ) : ledgerEntries.length === 0 ? (
+                <EmptyState
+                  icon={<ReceiptIcon size={20} />}
+                  title="Sin movimientos registrados todavía"
+                  description="Las ventas fiadas del mostrador y los abonos que registres para este vecino aparecerán aquí ordenados cronológicamente."
+                  compact
+                />
+              ) : (
+                <div className="table-scroll">
+                  <table className="catalog-table ledger-table">
+                    <thead>
                       <tr>
-                        <td colSpan={6} className="table-empty">
-                          Cargando movimientos…
-                        </td>
+                        <th>Fecha y hora</th>
+                        <th>Tipo</th>
+                        <th>Detalle / nota</th>
+                        <th>Operador</th>
+                        <th className="col-num">Monto</th>
+                        <th className="col-num">Saldo</th>
                       </tr>
-                    ) : ledgerEntries.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="table-empty">
-                          Este vecino todavía no tiene movimientos registrados.
-                        </td>
-                      </tr>
-                    ) : (
-                      ledgerEntries.map((entry) => {
+                    </thead>
+                    <tbody>
+                      {ledgerEntries.map((entry) => {
                         const detailText =
                           entry.note ??
                           (entry.saleSummary
@@ -820,11 +892,11 @@ export function FiadoView({
                             </td>
                           </tr>
                         );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -870,7 +942,11 @@ export function FiadoView({
         tone={confirmAction?.type === 'delete' ? 'danger' : 'warning'}
         busy={isConfirmBusy}
         onConfirm={() => void handleConfirmCustomerAction()}
-        onCancel={() => setConfirmAction(null)}
+        onCancel={() => {
+          if (!isConfirmBusy) {
+            setConfirmAction(null);
+          }
+        }}
       />
     </div>
   );

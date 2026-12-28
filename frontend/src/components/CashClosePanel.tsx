@@ -24,6 +24,9 @@ import {
   formatSignedClp,
 } from '../utils/format';
 import { ConfirmModal } from './ConfirmModal';
+import { EmptyState } from './EmptyState';
+import { LockIcon, ReceiptIcon } from './Icons';
+import { useToast } from './ToastContext';
 
 interface CashClosePanelProps {
   activeOperator: Operator | null;
@@ -62,6 +65,7 @@ export function CashClosePanel({
   activeOperator,
   onRequestOperatorPin,
 }: CashClosePanelProps) {
+  const { toastSuccess } = useToast();
   const [preview, setPreview] = useState<CashClosePreviewResponse | null>(null);
   const [history, setHistory] = useState<CashCloseRecord[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -72,7 +76,6 @@ export function CashClosePanel({
   const [noteInput, setNoteInput] = useState('');
 
   const [formError, setFormError] = useState<string | null>(null);
-  const [feedbackSuccess, setFeedbackSuccess] = useState<string | null>(null);
 
   const [pendingClose, setPendingClose] = useState<{
     payload: CreateCashClosePayload;
@@ -134,6 +137,14 @@ export function CashClosePanel({
     };
   }, [loadData]);
 
+  useEffect(() => {
+    // Never retain stale operatorId in pending cash close confirmation across operator switches/locks.
+    setPendingClose(null);
+    if (activeOperator) {
+      setFormError((prev) => (prev && prev.includes('PIN') ? null : prev));
+    }
+  }, [activeOperator?.id, activeOperator]);
+
   const parsedOpening = useMemo(
     () => parseNonNegativeClp(openingCashInput),
     [openingCashInput]
@@ -160,7 +171,6 @@ export function CashClosePanel({
   const handleSubmitForm = (event: FormEvent) => {
     event.preventDefault();
     setFormError(null);
-    setFeedbackSuccess(null);
 
     if (!preview) {
       setFormError('Espere a que carguen los totales del día.');
@@ -216,7 +226,6 @@ export function CashClosePanel({
     submittingRef.current = true;
     setIsSubmitting(true);
     setFormError(null);
-    setFeedbackSuccess(null);
 
     try {
       const result = await createCashClose(pendingClose.payload);
@@ -226,10 +235,18 @@ export function CashClosePanel({
       setPendingClose(null);
       setCountedCashInput('');
       setNoteInput('');
-      setFeedbackSuccess(
-        `Arqueo del ${formatBusinessDate(saved.businessDate)} guardado por ${saved.operatorName}. Esperado: ${formatClp(saved.expectedCashClp)} · Contado: ${formatClp(saved.countedCashClp)} · ${descriptor.label} (${formatSignedClp(saved.differenceClp)}).`
+      toastSuccess(
+        `Arqueo guardado (${formatBusinessDate(saved.businessDate)})`,
+        `Contado: ${formatClp(saved.countedCashClp)} · ${descriptor.label} (${formatSignedClp(saved.differenceClp)}) · ${saved.operatorName}`
       );
-      await loadData();
+      try {
+        await loadData();
+      } catch (refreshError) {
+        console.error('Error al refrescar historial tras registrar arqueo:', refreshError);
+        setFormError(
+          'El arqueo quedó guardado correctamente, pero no se pudo refrescar el historial. Presione Actualizar para verlo.'
+        );
+      }
     } catch (error) {
       console.error('Error al registrar arqueo de caja:', error);
       setPendingClose(null);
@@ -251,6 +268,25 @@ export function CashClosePanel({
 
   return (
     <div className="reports-stack">
+      {!activeOperator && (!preview || !preview.alreadyClosedToday) && (
+        <div className="operator-gate-banner" role="status">
+          <span>
+            Active su PIN de operador para registrar el arqueo oficial de caja.
+          </span>
+          <button
+            type="button"
+            className="btn btn--warning btn--sm"
+            onClick={() =>
+              onRequestOperatorPin(
+                'Ingrese su PIN de operador para registrar el arqueo de caja del día.'
+              )
+            }
+          >
+            Ingresar PIN ahora
+          </button>
+        </div>
+      )}
+
       <section className="panel">
         <div className="reports-section-header">
           <div>
@@ -276,12 +312,6 @@ export function CashClosePanel({
         {loadError && (
           <div className="alert alert--error" role="alert">
             {loadError}
-          </div>
-        )}
-
-        {feedbackSuccess && (
-          <div className="alert alert--success" role="status">
-            {feedbackSuccess}
           </div>
         )}
 
@@ -500,12 +530,19 @@ export function CashClosePanel({
                 <div className="inventory-form-actions">
                   <button
                     type="submit"
-                    className="btn btn--success btn--lg"
-                    disabled={isSubmitting}
+                    className={`btn ${
+                      activeOperator ? 'btn--success' : 'btn--warning'
+                    } btn--lg`}
+                    disabled={isSubmitting || !activeOperator}
                   >
-                    {isSubmitting
-                      ? 'Guardando cierre…'
-                      : 'Cerrar caja del día'}
+                    {!activeOperator && <LockIcon size={17} />}
+                    <span>
+                      {isSubmitting
+                        ? 'Guardando cierre…'
+                        : !activeOperator
+                          ? 'Ingrese PIN para cerrar caja'
+                          : 'Cerrar caja del día'}
+                    </span>
                   </button>
                 </div>
               </form>
@@ -526,21 +563,24 @@ export function CashClosePanel({
         </div>
 
         {history.length === 0 ? (
-          <p className="empty-inline">Aún no hay arqueos de caja registrados.</p>
+          <EmptyState
+            icon={<ReceiptIcon size={20} />}
+            title="Aún no hay arqueos de caja registrados"
+            description="Al cerrar la caja al final del día, cada arqueo quedará guardado aquí con su diferencia y operador."
+            compact
+          />
         ) : (
           <div className="table-scroll">
             <table className="catalog-table">
               <thead>
                 <tr>
                   <th>Fecha</th>
-                  <th className="col-num">Caja inicial</th>
-                  <th className="col-num">Ventas efec.</th>
-                  <th className="col-num">Abonos fiado</th>
+                  <th className="col-num">Inicial</th>
+                  <th className="col-num">Efectivo / Abonos</th>
                   <th className="col-num">Esperado</th>
                   <th className="col-num">Contado</th>
                   <th className="col-num">Diferencia</th>
-                  <th className="col-num">Fiado día</th>
-                  <th className="col-num">Merma día</th>
+                  <th className="col-num">Ref. (Fiado / Merma)</th>
                   <th>Operador</th>
                   <th>Nota</th>
                 </tr>
@@ -564,10 +604,10 @@ export function CashClosePanel({
                         {formatClp(item.openingCashClp)}
                       </td>
                       <td className="col-num">
-                        {formatClp(item.cashSalesClp)}
-                      </td>
-                      <td className="col-num">
-                        {formatClp(item.fiadoPaymentsClp)}
+                        <div>{formatClp(item.cashSalesClp)}</div>
+                        <div className="table-subtext">
+                          Abonos: {formatClp(item.fiadoPaymentsClp)}
+                        </div>
                       </td>
                       <td className="col-num">
                         <strong>{formatClp(item.expectedCashClp)}</strong>
@@ -581,10 +621,12 @@ export function CashClosePanel({
                         </span>
                       </td>
                       <td className="col-num">
-                        {formatClp(item.fiadoChargesClp)}
-                      </td>
-                      <td className="col-num">
-                        {formatClp(item.mermaLossClp)}
+                        <div className="cash-ref-cell">
+                          <span>Fiado: {formatClp(item.fiadoChargesClp)}</span>
+                          <span className="table-subtext">
+                            Merma: {formatClp(item.mermaLossClp)}
+                          </span>
+                        </div>
                       </td>
                       <td>{item.operatorName}</td>
                       <td>{item.note ?? '—'}</td>
