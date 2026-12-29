@@ -1,3 +1,4 @@
+import { config } from '../config.js';
 import { HttpError } from './http.js';
 
 export const PRODUCT_CATEGORIES = Object.freeze([
@@ -5,6 +6,8 @@ export const PRODUCT_CATEGORIES = Object.freeze([
   'verduras',
   'frutas',
   'pan',
+  'bebidas',
+  'confites',
   'otros',
 ]);
 
@@ -30,33 +33,43 @@ export const MERMA_REASONS = Object.freeze([
   'otro',
 ]);
 
-export const STORE_TIME_ZONE = 'America/Santiago';
+export const STORE_TIME_ZONE = config.storeTimeZone;
 
-const ANALYTICS_ALLOWED_DAYS = Object.freeze([7, 30]);
+const ANALYTICS_ALLOWED_DAYS = Object.freeze([7, 30, 90, 365]);
 
 const MAX_PRODUCT_NAME_LENGTH = 120;
-const MAX_MISC_DESCRIPTION_LENGTH = 80;
+const MAX_BRAND_LENGTH = 80;
+const MAX_FORMAT_LABEL_LENGTH = 40;
+const MAX_PRODUCT_GROUP_LENGTH = 60;
+const MAX_STORE_NAME_LENGTH = 80;
+const MAX_STORE_SUBTITLE_LENGTH = 100;
+export const MAX_MISC_DESCRIPTION_LENGTH = 80;
 const DEFAULT_MISC_SALE_NAME = 'Producto vario';
 const MAX_OPERATOR_NAME_LENGTH = 60;
-const MAX_CUSTOMER_NAME_LENGTH = 120;
-const MAX_CUSTOMER_NOTE_LENGTH = 200;
-const MAX_CUSTOMER_PHONE_LENGTH = 40;
+export const MAX_CUSTOMER_NAME_LENGTH = 120;
+export const MAX_CUSTOMER_NOTE_LENGTH = 200;
+export const MAX_CUSTOMER_PHONE_LENGTH = 40;
 export const MAX_LEDGER_NOTE_LENGTH = 240;
-const MAX_SUPPLIER_NAME_LENGTH = 120;
-const MAX_INVENTORY_NOTE_LENGTH = 240;
+export const MAX_FIADO_SUMMARY_TEMPLATE_LENGTH = 300;
+export const MAX_FIADO_PAYMENT_PRESETS = 10;
+export const MAX_SUPPLIER_NAME_LENGTH = 120;
+export const MAX_INVENTORY_NOTE_LENGTH = 240;
 const MAX_ADJUSTMENT_REASON_LENGTH = 200;
 const MAX_CASH_CLOSE_NOTE_LENGTH = 240;
 const MAX_BARCODE_LENGTH = 64;
 export const MAX_CLP_AMOUNT = 100_000_000;
-const MAX_GRAMS = 500_000;
-const MAX_QUANTITY = 10_000;
-const MAX_CART_ITEMS = 100;
-const MAX_BULK_GRAMS = 5_000_000;
+export const MAX_GRAMS = 500_000;
+export const MAX_QUANTITY = 10_000;
+const MAX_PACK_SIZE = 10_000;
+export const MAX_CART_ITEMS = 100;
+export const MAX_BATCH_PURCHASE_ITEMS = 100;
+export const MAX_BULK_GRAMS = 5_000_000;
 export const MAX_BULK_QUANTITY = 100_000;
-const MIN_CHILEAN_COIN_CLP = 10;
-const CHILEAN_ROUND_UP_THRESHOLD = 6;
-const GRAMS_PER_KILO = 1000;
+export const MIN_CHILEAN_COIN_CLP = 10;
+export const CHILEAN_ROUND_UP_THRESHOLD = 6;
+export const GRAMS_PER_KILO = 1000;
 const MS_PER_DAY = 86_400_000;
+export const PIN_LENGTH = 4;
 const PIN_PATTERN = /^\d{4}$/;
 
 export function normalizeSearchText(value) {
@@ -65,6 +78,20 @@ export function normalizeSearchText(value) {
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
+}
+
+export function matchesSearchTokens(haystackNormalized, rawQuery) {
+  const normalizedQuery = normalizeSearchText(rawQuery);
+  if (normalizedQuery === '') {
+    return true;
+  }
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  for (const token of tokens) {
+    if (!haystackNormalized.includes(token)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function isWeightedPricingMode(pricingMode) {
@@ -279,7 +306,7 @@ export function validateProductPayload(body) {
   ) {
     throw new HttpError(
       400,
-      'La categoría no es válida. Use abarrotes, verduras, frutas, pan u otros.'
+      'La categoría no es válida. Use abarrotes, bebidas, confites, verduras, frutas, pan u otros.'
     );
   }
 
@@ -319,6 +346,45 @@ export function validateProductPayload(body) {
     );
   }
 
+  const supplierName = normalizeOptionalText(
+    body.supplierName,
+    'El proveedor principal',
+    MAX_SUPPLIER_NAME_LENGTH
+  );
+
+  const brand = normalizeOptionalText(
+    body.brand,
+    'La marca',
+    MAX_BRAND_LENGTH
+  );
+
+  const formatLabel = normalizeOptionalText(
+    body.formatLabel,
+    'El tamaño o formato',
+    MAX_FORMAT_LABEL_LENGTH
+  );
+
+  const productGroup = normalizeOptionalText(
+    body.productGroup,
+    'El tipo o familia',
+    MAX_PRODUCT_GROUP_LENGTH
+  );
+
+  let defaultPackSize = null;
+  if (body.defaultPackSize !== undefined && body.defaultPackSize !== null) {
+    if (isWeightedPricingMode(body.pricingMode)) {
+      throw new HttpError(
+        400,
+        'Las unidades por pack solo aplican a productos vendidos por unidad o atado.'
+      );
+    }
+    defaultPackSize = parseStrictInteger(
+      body.defaultPackSize,
+      'Las unidades por pack',
+      { min: 1, max: MAX_PACK_SIZE }
+    );
+  }
+
   const quickAccess =
     body.quickAccess === undefined ? false : Boolean(body.quickAccess);
   const active = body.active === undefined ? true : Boolean(body.active);
@@ -339,6 +405,11 @@ export function validateProductPayload(body) {
     salePriceClp,
     costClp,
     minStockAmount,
+    supplierName,
+    brand,
+    formatLabel,
+    productGroup,
+    defaultPackSize,
     quickAccess: quickAccess ? 1 : 0,
     active: active ? 1 : 0,
     operatorId,
@@ -369,10 +440,71 @@ export function validatePricePatchPayload(body) {
 }
 
 export function validateStatusPatchPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
   if (typeof body.active !== 'boolean') {
     throw new HttpError(400, 'El campo "active" debe ser verdadero o falso.');
   }
-  return { active: body.active ? 1 : 0 };
+  return { active: body.active ? 1 : 0, operatorId };
+}
+
+export function validateOperatorActionPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+  return { operatorId };
+}
+
+export function validateQuickAccessPatchPayload(body) {
+  if (typeof body.quickAccess !== 'boolean') {
+    throw new HttpError(
+      400,
+      'El campo "quickAccess" debe ser verdadero o falso.'
+    );
+  }
+  let operatorId = null;
+  if (body.operatorId !== undefined && body.operatorId !== null) {
+    operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+      min: 1,
+      max: Number.MAX_SAFE_INTEGER,
+    });
+  }
+  return {
+    quickAccess: body.quickAccess ? 1 : 0,
+    operatorId,
+  };
+}
+
+export function validateProductImagePayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  if (
+    typeof body.imageDataUrl !== 'string' ||
+    body.imageDataUrl.trim().length === 0
+  ) {
+    throw new HttpError(400, 'Debe seleccionar una imagen válida.');
+  }
+
+  return {
+    operatorId,
+    imageDataUrl: body.imageDataUrl,
+  };
+}
+
+export function validateProductImageDeletePayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  return { operatorId };
 }
 
 export function validateVerifyPinPayload(body) {
@@ -496,6 +628,11 @@ function normalizeOptionalText(rawValue, fieldLabel, maxLength) {
 }
 
 export function validateFiadoCustomerPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
   if (typeof body.name !== 'string') {
     throw new HttpError(400, 'El nombre del vecino es obligatorio.');
   }
@@ -535,6 +672,7 @@ export function validateFiadoCustomerPayload(body) {
   const active = body.active === undefined ? true : Boolean(body.active);
 
   return {
+    operatorId,
     name,
     nicknameOrNote,
     phone,
@@ -763,6 +901,18 @@ export function validateSalePayload(body) {
   });
 
   const { paymentMethod, customerId } = validatePaymentAndCustomer(body);
+
+  if (
+    body.confirmOverLimit !== undefined &&
+    typeof body.confirmOverLimit !== 'boolean'
+  ) {
+    throw new HttpError(
+      400,
+      'El campo "confirmOverLimit" debe ser verdadero o falso.'
+    );
+  }
+  const confirmOverLimit = body.confirmOverLimit === true;
+
   const lineItem = validateSaleLineItem(body);
 
   return {
@@ -770,6 +920,7 @@ export function validateSalePayload(body) {
     operatorId,
     paymentMethod,
     customerId,
+    confirmOverLimit,
   };
 }
 
@@ -902,6 +1053,253 @@ export function validatePurchasePayload(body) {
     totalCostClp,
     updateProductCost: body.updateProductCost === true,
     note,
+  };
+}
+
+function validateBatchPurchaseItem(rawItem, index, defaultUpdateProductCost) {
+  const prefix = `Ítem #${index + 1}: `;
+  if (typeof rawItem !== 'object' || rawItem === null || Array.isArray(rawItem)) {
+    throw new HttpError(
+      400,
+      `${prefix}Cada línea del pedido debe ser un objeto válido.`
+    );
+  }
+
+  const productId = parseStrictInteger(
+    rawItem.productId,
+    `${prefix}El producto`,
+    {
+      min: 1,
+      max: Number.MAX_SAFE_INTEGER,
+    }
+  );
+
+  let updateProductCost = defaultUpdateProductCost;
+  if (rawItem.updateProductCost !== undefined) {
+    if (typeof rawItem.updateProductCost !== 'boolean') {
+      throw new HttpError(
+        400,
+        `${prefix}El campo "updateProductCost" debe ser verdadero o falso.`
+      );
+    }
+    updateProductCost = rawItem.updateProductCost;
+  }
+
+  const note = normalizeOptionalText(
+    rawItem.note,
+    `${prefix}La nota`,
+    MAX_INVENTORY_NOTE_LENGTH
+  );
+
+  const hasPacks = rawItem.packs !== undefined && rawItem.packs !== null;
+  const hasUnitsPerPack =
+    rawItem.unitsPerPack !== undefined && rawItem.unitsPerPack !== null;
+  const hasPackCost =
+    rawItem.packCostClp !== undefined && rawItem.packCostClp !== null;
+  const hasQuantity =
+    rawItem.quantity !== undefined && rawItem.quantity !== null;
+  const hasGrams = rawItem.grams !== undefined && rawItem.grams !== null;
+  const hasTotalCost =
+    rawItem.totalCostClp !== undefined && rawItem.totalCostClp !== null;
+
+  if (hasPacks || hasUnitsPerPack || hasPackCost) {
+    if (hasGrams) {
+      throw new HttpError(
+        400,
+        `${prefix}No se puede combinar ingreso por packs con peso en gramos.`
+      );
+    }
+
+    const packs = parseStrictInteger(
+      rawItem.packs,
+      `${prefix}La cantidad de packs/cajas`,
+      { min: 1, max: MAX_BULK_QUANTITY }
+    );
+
+    const unitsPerPack = parseStrictInteger(
+      rawItem.unitsPerPack,
+      `${prefix}Las unidades por pack`,
+      { min: 1, max: MAX_PACK_SIZE }
+    );
+
+    const quantity = packs * unitsPerPack;
+    if (!Number.isSafeInteger(quantity) || quantity > MAX_BULK_QUANTITY) {
+      throw new HttpError(
+        400,
+        `${prefix}El total de unidades (${quantity.toLocaleString('es-CL')}) supera el máximo permitido.`
+      );
+    }
+
+    if (hasQuantity && rawItem.quantity !== quantity) {
+      throw new HttpError(
+        400,
+        `${prefix}La cantidad total no coincide con packs × unidades por pack.`
+      );
+    }
+
+    if (!hasPackCost && !hasTotalCost) {
+      throw new HttpError(
+        400,
+        `${prefix}Debe indicar el costo por pack o el costo total en CLP.`
+      );
+    }
+
+    const packCostClp = hasPackCost
+      ? parseStrictInteger(
+          rawItem.packCostClp,
+          `${prefix}El costo por pack (CLP)`,
+          { min: 1, max: MAX_CLP_AMOUNT }
+        )
+      : null;
+
+    let totalCostClp;
+    if (packCostClp !== null) {
+      const derivedTotal = packs * packCostClp;
+      if (!Number.isSafeInteger(derivedTotal) || derivedTotal > MAX_CLP_AMOUNT) {
+        throw new HttpError(
+          400,
+          `${prefix}El costo total calculado del ítem supera el máximo permitido.`
+        );
+      }
+      if (hasTotalCost) {
+        const providedTotal = parseStrictInteger(
+          rawItem.totalCostClp,
+          `${prefix}El costo total (CLP)`,
+          { min: 1, max: MAX_CLP_AMOUNT }
+        );
+        if (providedTotal !== derivedTotal) {
+          throw new HttpError(
+            400,
+            `${prefix}El costo total no coincide con packs × costo por pack.`
+          );
+        }
+      }
+      totalCostClp = derivedTotal;
+    } else {
+      totalCostClp = parseStrictInteger(
+        rawItem.totalCostClp,
+        `${prefix}El costo total (CLP)`,
+        { min: 1, max: MAX_CLP_AMOUNT }
+      );
+    }
+
+    return {
+      productId,
+      quantity,
+      grams: null,
+      packs,
+      unitsPerPack,
+      packCostClp,
+      totalCostClp,
+      updateProductCost,
+      note,
+    };
+  }
+
+  if (Number(hasQuantity) + Number(hasGrams) !== 1) {
+    throw new HttpError(
+      400,
+      `${prefix}Debe indicar cantidad, packs o peso en gramos.`
+    );
+  }
+
+  const quantity = hasQuantity
+    ? parseStrictInteger(rawItem.quantity, `${prefix}La cantidad comprada`, {
+        min: 1,
+        max: MAX_BULK_QUANTITY,
+      })
+    : null;
+
+  const grams = hasGrams
+    ? parseStrictInteger(
+        rawItem.grams,
+        `${prefix}El peso comprado en gramos`,
+        { min: 1, max: MAX_BULK_GRAMS }
+      )
+    : null;
+
+  const totalCostClp = parseStrictInteger(
+    rawItem.totalCostClp,
+    `${prefix}El costo total pagado (CLP)`,
+    { min: 1, max: MAX_CLP_AMOUNT }
+  );
+
+  return {
+    productId,
+    quantity,
+    grams,
+    packs: null,
+    unitsPerPack: null,
+    packCostClp: null,
+    totalCostClp,
+    updateProductCost,
+    note,
+  };
+}
+
+export function validateBatchPurchasePayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
+  });
+
+  if (
+    typeof body.sourceType !== 'string' ||
+    !PURCHASE_SOURCE_TYPES.includes(body.sourceType)
+  ) {
+    throw new HttpError(
+      400,
+      'El origen del pedido no es válido. Use mayorista, feria o panadería.'
+    );
+  }
+
+  const supplierName = normalizeOptionalText(
+    body.supplierName,
+    'El proveedor o distribuidor',
+    MAX_SUPPLIER_NAME_LENGTH
+  );
+
+  const note = normalizeOptionalText(
+    body.note,
+    'La nota del pedido',
+    MAX_INVENTORY_NOTE_LENGTH
+  );
+
+  let defaultUpdateProductCost = true;
+  if (body.updateProductCost !== undefined) {
+    if (typeof body.updateProductCost !== 'boolean') {
+      throw new HttpError(
+        400,
+        'El campo "updateProductCost" debe ser verdadero o falso.'
+      );
+    }
+    defaultUpdateProductCost = body.updateProductCost;
+  }
+
+  if (!Array.isArray(body.items) || body.items.length === 0) {
+    throw new HttpError(
+      400,
+      'El pedido debe incluir al menos un producto.'
+    );
+  }
+
+  if (body.items.length > MAX_BATCH_PURCHASE_ITEMS) {
+    throw new HttpError(
+      400,
+      `El pedido no puede superar los ${MAX_BATCH_PURCHASE_ITEMS} productos en un solo ingreso.`
+    );
+  }
+
+  const items = body.items.map((rawItem, index) =>
+    validateBatchPurchaseItem(rawItem, index, defaultUpdateProductCost)
+  );
+
+  return {
+    operatorId,
+    sourceType: body.sourceType,
+    supplierName,
+    note,
+    items,
   };
 }
 
@@ -1051,7 +1449,7 @@ export function validateAnalyticsDays(rawDays) {
   if (!/^\d+$/.test(rawDays.trim())) {
     throw new HttpError(
       400,
-      'El parámetro "days" debe ser 7 o 30.'
+      'El parámetro "days" debe ser 7, 30, 90 o 365.'
     );
   }
 
@@ -1059,7 +1457,7 @@ export function validateAnalyticsDays(rawDays) {
   if (!ANALYTICS_ALLOWED_DAYS.includes(parsed)) {
     throw new HttpError(
       400,
-      'El período de analítica solo acepta 7 o 30 días.'
+      'El período de analítica solo acepta 7, 30, 90 o 365 días.'
     );
   }
 
@@ -1075,17 +1473,175 @@ export function validateBackupPayload(body) {
   return { operatorId };
 }
 
-function getZonedDateParts(date, timeZone) {
-  const formatter = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
+export function validateUpdateStoreSettingsPayload(body) {
+  const operatorId = parseStrictInteger(body.operatorId, 'El operador activo', {
+    min: 1,
+    max: Number.MAX_SAFE_INTEGER,
   });
+
+  let storeName;
+  if (body.storeName !== undefined) {
+    if (typeof body.storeName !== 'string') {
+      throw new HttpError(400, 'El nombre del almacén debe ser texto.');
+    }
+    const trimmed = body.storeName.trim();
+    if (trimmed.length === 0) {
+      throw new HttpError(400, 'El nombre del almacén no puede estar vacío.');
+    }
+    if (trimmed.length > MAX_STORE_NAME_LENGTH) {
+      throw new HttpError(
+        400,
+        `El nombre del almacén no puede superar los ${MAX_STORE_NAME_LENGTH} caracteres.`
+      );
+    }
+    storeName = trimmed;
+  }
+
+  let storeSubtitle;
+  if (body.storeSubtitle !== undefined) {
+    if (typeof body.storeSubtitle !== 'string') {
+      throw new HttpError(400, 'El subtítulo del almacén debe ser texto.');
+    }
+    const trimmed = body.storeSubtitle.trim();
+    if (trimmed.length === 0) {
+      throw new HttpError(400, 'El subtítulo del almacén no puede estar vacío.');
+    }
+    if (trimmed.length > MAX_STORE_SUBTITLE_LENGTH) {
+      throw new HttpError(
+        400,
+        `El subtítulo del almacén no puede superar los ${MAX_STORE_SUBTITLE_LENGTH} caracteres.`
+      );
+    }
+    storeSubtitle = trimmed;
+  }
+
+  let lowStockUnit;
+  if (body.lowStockUnit !== undefined) {
+    lowStockUnit = parseStrictInteger(
+      body.lowStockUnit,
+      'El stock mínimo por defecto (unidades)',
+      { min: 1, max: MAX_BULK_QUANTITY }
+    );
+  }
+
+  let lowStockGrams;
+  if (body.lowStockGrams !== undefined) {
+    lowStockGrams = parseStrictInteger(
+      body.lowStockGrams,
+      'El stock mínimo por defecto (gramos)',
+      { min: 1, max: MAX_BULK_GRAMS }
+    );
+  }
+
+  let fiadoPaymentPresets;
+  if (body.fiadoPaymentPresets !== undefined) {
+    if (!Array.isArray(body.fiadoPaymentPresets)) {
+      throw new HttpError(
+        400,
+        'Los montos rápidos de abono deben enviarse como una lista de montos en CLP.'
+      );
+    }
+    if (
+      body.fiadoPaymentPresets.length < 1 ||
+      body.fiadoPaymentPresets.length > MAX_FIADO_PAYMENT_PRESETS
+    ) {
+      throw new HttpError(
+        400,
+        `Debe indicar entre 1 y ${MAX_FIADO_PAYMENT_PRESETS} montos rápidos de abono.`
+      );
+    }
+    const seen = new Set();
+    const parsedPresets = [];
+    for (let index = 0; index < body.fiadoPaymentPresets.length; index += 1) {
+      const amount = parseStrictInteger(
+        body.fiadoPaymentPresets[index],
+        `El monto rápido #${index + 1} (CLP)`,
+        { min: 1, max: MAX_CLP_AMOUNT }
+      );
+      if (seen.has(amount)) {
+        throw new HttpError(
+          400,
+          `El monto rápido $${amount.toLocaleString('es-CL')} está repetido. Ingrese montos distintos.`
+        );
+      }
+      seen.add(amount);
+      parsedPresets.push(amount);
+    }
+    parsedPresets.sort((a, b) => a - b);
+    fiadoPaymentPresets = parsedPresets;
+  }
+
+  let fiadoSummaryTemplate;
+  if (body.fiadoSummaryTemplate !== undefined) {
+    if (typeof body.fiadoSummaryTemplate !== 'string') {
+      throw new HttpError(
+        400,
+        'La plantilla de resumen de saldo debe ser texto.'
+      );
+    }
+    const trimmed = body.fiadoSummaryTemplate.trim();
+    if (trimmed.length === 0) {
+      throw new HttpError(
+        400,
+        'La plantilla de resumen de saldo no puede estar vacía.'
+      );
+    }
+    if (trimmed.length > MAX_FIADO_SUMMARY_TEMPLATE_LENGTH) {
+      throw new HttpError(
+        400,
+        `La plantilla de resumen de saldo no puede superar los ${MAX_FIADO_SUMMARY_TEMPLATE_LENGTH} caracteres.`
+      );
+    }
+    fiadoSummaryTemplate = trimmed;
+  }
+
+  if (
+    storeName === undefined &&
+    storeSubtitle === undefined &&
+    lowStockUnit === undefined &&
+    lowStockGrams === undefined &&
+    fiadoPaymentPresets === undefined &&
+    fiadoSummaryTemplate === undefined
+  ) {
+    throw new HttpError(
+      400,
+      'Debe indicar al menos un ajuste del almacén para guardar.'
+    );
+  }
+
+  return {
+    operatorId,
+    storeName,
+    storeSubtitle,
+    lowStockUnit,
+    lowStockGrams,
+    fiadoPaymentPresets,
+    fiadoSummaryTemplate,
+  };
+}
+
+const zonedPartsFormatterCache = new Map();
+
+function getZonedPartsFormatter(timeZone) {
+  let formatter = zonedPartsFormatterCache.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    zonedPartsFormatterCache.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
+function getZonedDateParts(date, timeZone) {
+  const formatter = getZonedPartsFormatter(timeZone);
 
   const parts = {};
   for (const part of formatter.formatToParts(date)) {
@@ -1241,16 +1797,33 @@ export function getStoreDayUtcBounds(
 }
 
 /**
+ * Computes UTC midnight timestamp representing the local calendar date of `date` in `timeZone`.
+ * Useful to avoid recomputing the reference day inside loops.
+ * @param {Date} [date]
+ * @param {string} [timeZone]
+ * @returns {number}
+ */
+export function getStoreCalendarDayUtcMs(
+  date = new Date(),
+  timeZone = STORE_TIME_ZONE
+) {
+  const parts = getZonedDateParts(date, timeZone);
+  return Date.UTC(parts.year, parts.month - 1, parts.day);
+}
+
+/**
  * Computes whole calendar days elapsed between an ISO timestamp and referenceDate in store local time.
  * @param {string} fromIso
  * @param {Date} [referenceDate]
  * @param {string} [timeZone]
+ * @param {number | null} [precomputedRefDayUtcMs]
  * @returns {number}
  */
 export function computeStoreCalendarDaysBetween(
   fromIso,
   referenceDate = new Date(),
-  timeZone = STORE_TIME_ZONE
+  timeZone = STORE_TIME_ZONE,
+  precomputedRefDayUtcMs = null
 ) {
   const fromDate = new Date(fromIso);
   if (Number.isNaN(fromDate.getTime())) {
@@ -1258,10 +1831,11 @@ export function computeStoreCalendarDaysBetween(
   }
 
   const fromParts = getZonedDateParts(fromDate, timeZone);
-  const refParts = getZonedDateParts(referenceDate, timeZone);
-
   const fromDayUtc = Date.UTC(fromParts.year, fromParts.month - 1, fromParts.day);
-  const refDayUtc = Date.UTC(refParts.year, refParts.month - 1, refParts.day);
+  const refDayUtc =
+    precomputedRefDayUtcMs !== null
+      ? precomputedRefDayUtcMs
+      : getStoreCalendarDayUtcMs(referenceDate, timeZone);
 
   return Math.max(0, Math.round((refDayUtc - fromDayUtc) / MS_PER_DAY));
 }
@@ -1309,6 +1883,60 @@ export function getStoreRangeUtcBounds(
   const endDate = `${String(localNow.year).padStart(4, '0')}-${String(
     localNow.month
   ).padStart(2, '0')}-${String(localNow.day).padStart(2, '0')}`;
+
+  return {
+    days,
+    timeZone,
+    startDate,
+    endDate,
+    startUtcIso: startUtc.toISOString(),
+    endUtcIso: endUtc.toISOString(),
+  };
+}
+
+/**
+ * Computes UTC ISO-8601 bounds [startUtcIso, endUtcIso) for the immediately preceding
+ * `days`-day window right before `getStoreRangeUtcBounds(days, referenceDate)`.
+ * @param {number} days
+ * @param {Date} [referenceDate]
+ * @param {string} [timeZone]
+ */
+export function getStorePreviousRangeUtcBounds(
+  days,
+  referenceDate = new Date(),
+  timeZone = STORE_TIME_ZONE
+) {
+  const localNow = getZonedDateParts(referenceDate, timeZone);
+
+  const prevStartCal = new Date(
+    Date.UTC(localNow.year, localNow.month - 1, localNow.day - (days * 2 - 1))
+  );
+  const prevEndCal = new Date(
+    Date.UTC(localNow.year, localNow.month - 1, localNow.day - days)
+  );
+  const currStartCal = new Date(
+    Date.UTC(localNow.year, localNow.month - 1, localNow.day - (days - 1))
+  );
+
+  const startUtc = zonedMidnightToUtcDate(
+    prevStartCal.getUTCFullYear(),
+    prevStartCal.getUTCMonth() + 1,
+    prevStartCal.getUTCDate(),
+    timeZone
+  );
+  const endUtc = zonedMidnightToUtcDate(
+    currStartCal.getUTCFullYear(),
+    currStartCal.getUTCMonth() + 1,
+    currStartCal.getUTCDate(),
+    timeZone
+  );
+
+  const startDate = `${String(prevStartCal.getUTCFullYear()).padStart(4, '0')}-${String(
+    prevStartCal.getUTCMonth() + 1
+  ).padStart(2, '0')}-${String(prevStartCal.getUTCDate()).padStart(2, '0')}`;
+  const endDate = `${String(prevEndCal.getUTCFullYear()).padStart(4, '0')}-${String(
+    prevEndCal.getUTCMonth() + 1
+  ).padStart(2, '0')}-${String(prevEndCal.getUTCDate()).padStart(2, '0')}`;
 
   return {
     days,

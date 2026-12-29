@@ -113,6 +113,71 @@ function getCashCloseByBusinessDate(db, businessDate) {
   return row ? mapCashCloseRow(row) : null;
 }
 
+function computePostCloseTotals(db, closedAtIso, endUtcIso) {
+  const salesRow = db
+    .prepare(
+      `
+      SELECT
+        COUNT(CASE WHEN payment_method = 'cash' THEN 1 END) AS cash_sales_count,
+        COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN total_clp ELSE 0 END), 0) AS cash_sales_clp
+      FROM sales_log
+      WHERE sold_at > ? AND sold_at < ?
+      `
+    )
+    .get(closedAtIso, endUtcIso);
+
+  const fiadoRow = db
+    .prepare(
+      `
+      SELECT
+        COUNT(CASE WHEN entry_type = 'payment' THEN 1 END) AS fiado_payments_count,
+        COALESCE(SUM(CASE WHEN entry_type = 'payment' THEN ABS(amount_clp) ELSE 0 END), 0) AS fiado_payments_clp,
+        COUNT(CASE WHEN entry_type = 'charge' THEN 1 END) AS fiado_charges_count,
+        COALESCE(SUM(CASE WHEN entry_type = 'charge' THEN amount_clp ELSE 0 END), 0) AS fiado_charges_clp
+      FROM fiado_ledger
+      WHERE created_at > ? AND created_at < ?
+      `
+    )
+    .get(closedAtIso, endUtcIso);
+
+  const mermaRow = db
+    .prepare(
+      `
+      SELECT
+        COUNT(*) AS merma_count,
+        COALESCE(SUM(total_cost_clp), 0) AS merma_loss_clp
+      FROM merma_log
+      WHERE logged_at > ? AND logged_at < ?
+      `
+    )
+    .get(closedAtIso, endUtcIso);
+
+  const cashSalesCount = Number(salesRow?.cash_sales_count ?? 0);
+  const cashSalesClp = Number(salesRow?.cash_sales_clp ?? 0);
+  const fiadoPaymentsCount = Number(fiadoRow?.fiado_payments_count ?? 0);
+  const fiadoPaymentsClp = Number(fiadoRow?.fiado_payments_clp ?? 0);
+  const fiadoChargesCount = Number(fiadoRow?.fiado_charges_count ?? 0);
+  const fiadoChargesClp = Number(fiadoRow?.fiado_charges_clp ?? 0);
+  const mermaCount = Number(mermaRow?.merma_count ?? 0);
+  const mermaLossClp = Number(mermaRow?.merma_loss_clp ?? 0);
+
+  return {
+    hasPostCloseMovements:
+      cashSalesCount > 0 ||
+      fiadoPaymentsCount > 0 ||
+      fiadoChargesCount > 0 ||
+      mermaCount > 0,
+    cashSalesCount,
+    cashSalesClp,
+    fiadoPaymentsCount,
+    fiadoPaymentsClp,
+    fiadoChargesCount,
+    fiadoChargesClp,
+    mermaCount,
+    mermaLossClp,
+  };
+}
+
 /**
  * Computes live totals for the current business day in America/Santiago
  * along with whether today's official close has already been recorded.
@@ -121,6 +186,10 @@ export function getCashClosePreview(db, { referenceDate = new Date() } = {}) {
   const bounds = getStoreDayUtcBounds(referenceDate);
   const totals = computeDayTotals(db, bounds);
   const existingClose = getCashCloseByBusinessDate(db, bounds.businessDate);
+  const postCloseActivity =
+    existingClose !== null
+      ? computePostCloseTotals(db, existingClose.closedAt, bounds.endUtcIso)
+      : null;
 
   return {
     businessDate: bounds.businessDate,
@@ -128,6 +197,7 @@ export function getCashClosePreview(db, { referenceDate = new Date() } = {}) {
     ...totals,
     alreadyClosedToday: existingClose !== null,
     existingClose,
+    postCloseActivity,
   };
 }
 
@@ -268,7 +338,7 @@ export function listCashCloseHistory(db, { limit = DEFAULT_HISTORY_LIMIT } = {})
         cc.closed_at
       FROM cash_closes cc
       INNER JOIN operators op ON op.id = cc.operator_id
-      ORDER BY cc.business_date DESC, cc.closed_at DESC, cc.id DESC
+      ORDER BY cc.business_date DESC
       LIMIT ?
       `
     )

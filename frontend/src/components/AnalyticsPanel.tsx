@@ -16,14 +16,43 @@ import {
   PURCHASE_SOURCE_LABELS,
 } from '../utils/format';
 import { EmptyState } from './EmptyState';
-import { BoxIcon, ChartBarIcon, ReceiptIcon } from './Icons';
+import { ArrowRightIcon, BoxIcon, ChartBarIcon, ReceiptIcon } from './Icons';
 
-export function AnalyticsPanel() {
-  const [days, setDays] = useState<AnalyticsDays>(7);
+interface AnalyticsPanelProps {
+  onPrepareRestockOrder?: (
+    supplierName: string | null,
+    productIds: number[]
+  ) => void;
+}
+
+const HORIZON_OPTIONS: ReadonlyArray<{
+  days: AnalyticsDays;
+  label: string;
+  periodLabel: string;
+}> = [
+  { days: 7, label: '7 días', periodLabel: '7 días' },
+  { days: 30, label: '30 días', periodLabel: '30 días' },
+  { days: 90, label: '90 días', periodLabel: '90 días (trimestre)' },
+  { days: 365, label: '1 año', periodLabel: '365 días (año completo)' },
+];
+
+function getPeriodShortLabel(days: AnalyticsDays): string {
+  if (days === 365) {
+    return '1 año';
+  }
+  return `${days} días`;
+}
+
+export function AnalyticsPanel({
+  onPrepareRestockOrder,
+}: AnalyticsPanelProps) {
+  const [days, setDays] = useState<AnalyticsDays>(30);
   const [data, setData] = useState<StoreAnalyticsResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showAllHours, setShowAllHours] = useState(false);
+  const [attributeView, setAttributeView] = useState<'group' | 'brand'>('group');
+  const [demandTab, setDemandTab] = useState<'feria' | 'general'>('feria');
 
   const controllerRef = useRef<AbortController | null>(null);
   const loadSeqRef = useRef(0);
@@ -59,7 +88,7 @@ export function AnalyticsPanel() {
           : 'No se pudieron calcular los reportes de analítica.'
       );
     } finally {
-      if (loadSeqRef.current === seq) {
+      if (!controller.signal.aborted && loadSeqRef.current === seq) {
         setIsLoading(false);
       }
     }
@@ -92,41 +121,66 @@ export function AnalyticsPanel() {
     return data.peakHours.filter((bucket) => bucket.salesCount > 0);
   }, [data, showAllHours]);
 
+  const maxTimelineRevenue = useMemo(() => {
+    if (!data?.timeline) {
+      return 0;
+    }
+    return data.timeline.buckets.reduce(
+      (max, bucket) => (bucket.revenueClp > max ? bucket.revenueClp : max),
+      0
+    );
+  }, [data]);
+
+  const maxWeekdayAvgRevenue = useMemo(() => {
+    if (!data?.weekdayPattern) {
+      return 0;
+    }
+    return data.weekdayPattern.reduce(
+      (max, slot) => (slot.avgRevenueClp > max ? slot.avgRevenueClp : max),
+      0
+    );
+  }, [data]);
+
+  const activePeriodLabel = useMemo(() => {
+    const targetDays = data?.days ?? days;
+    return (
+      HORIZON_OPTIONS.find((opt) => opt.days === targetDays)?.periodLabel ??
+      `${targetDays} días`
+    );
+  }, [data, days]);
+
   return (
-    <div className="reports-stack">
-      <section className="panel">
-        <div className="reports-section-header">
+    <>
+      <div className="sheet-band sheet-band--compact">
+        <div className="sheet-section-header sheet-section-header--tight">
           <div>
             <h3 className="panel-heading">Analítica del almacén</h3>
             <p className="panel-subtitle">
               {data
-                ? `Período de ventas y merma: ${formatBusinessDate(data.startDate)} al ${formatBusinessDate(data.endDate)} (${data.days} días · Chile).`
-                : 'Margen real, productos más vendidos, horas punta, variaciones de compra y salud del fiado.'}
+                ? `Período de ventas y merma: ${formatBusinessDate(data.startDate)} al ${formatBusinessDate(data.endDate)} (${activePeriodLabel} · Chile).`
+                : 'Evolución anual, guía de compra semanal (feria y proveedores), alertas de margen y salud del almacén.'}
             </p>
           </div>
 
           <div className="reports-toolbar-actions">
             <div
-              className="inventory-subtabs"
+              className="inventory-subtabs analytics-horizon-tabs"
               role="group"
               aria-label="Período de analítica"
             >
-              <button
-                type="button"
-                className={`subtab-btn ${days === 7 ? 'subtab-btn--active' : ''}`}
-                onClick={() => setDays(7)}
-                disabled={isLoading && days === 7}
-              >
-                Últimos 7 días
-              </button>
-              <button
-                type="button"
-                className={`subtab-btn ${days === 30 ? 'subtab-btn--active' : ''}`}
-                onClick={() => setDays(30)}
-                disabled={isLoading && days === 30}
-              >
-                Últimos 30 días
-              </button>
+              {HORIZON_OPTIONS.map((option) => (
+                <button
+                  key={option.days}
+                  type="button"
+                  className={`subtab-btn ${
+                    days === option.days ? 'subtab-btn--active' : ''
+                  }`}
+                  onClick={() => setDays(option.days)}
+                  disabled={isLoading && days === option.days}
+                >
+                  {option.label}
+                </button>
+              ))}
             </div>
             <button
               type="button"
@@ -148,43 +202,133 @@ export function AnalyticsPanel() {
         {isLoading && !data ? (
           <p className="empty-inline">Calculando indicadores del almacén…</p>
         ) : null}
-      </section>
+      </div>
 
       {data && (
         <>
-          {/* 0. Executive Summary Strip */}
-          <section
-            className="reports-kpi-grid analytics-summary-grid"
+          {/* 0. Executive Summary Strip (6-Cell Unified Hairline Grid) */}
+          <div
+            className="metric-strip metric-strip--6"
             aria-label="Resumen ejecutivo del período"
           >
-            <div className="kpi-card kpi-card--brand">
-              <span className="kpi-label">Ingresos ({data.days} días)</span>
+            <div className="metric-cell metric-cell--brand">
+              <div className="kpi-label-row">
+                <span className="kpi-label">
+                  Ingresos ({getPeriodShortLabel(data.days)})
+                </span>
+                {data.previousPeriod?.hasData &&
+                  data.previousPeriod.revenueChangePct !== null && (
+                    <span
+                      className={`kpi-delta-pill tabular-nums ${
+                        data.previousPeriod.revenueChangePct >= 0
+                          ? 'kpi-delta-pill--good'
+                          : 'kpi-delta-pill--bad'
+                      }`}
+                      title={`Período anterior (${formatBusinessDate(data.previousPeriod.startDate)} al ${formatBusinessDate(data.previousPeriod.endDate)}): ${formatClp(data.previousPeriod.revenueClp)}`}
+                    >
+                      {formatSignedPercent(data.previousPeriod.revenueChangePct)}
+                    </span>
+                  )}
+              </div>
               <strong className="kpi-value">
                 {formatClp(data.marginTotals.revenueClp)}
               </strong>
               <span className="reports-kpi-meta tabular-nums">
+                {data.paymentSummary.checkoutCount}{' '}
+                {data.paymentSummary.checkoutCount === 1 ? 'cobro' : 'cobros'} ·{' '}
                 {data.marginTotals.salesCount}{' '}
-                {data.marginTotals.salesCount === 1 ? 'venta' : 'ventas'}
-                {data.marginTotals.miscSalesCount > 0
-                  ? ` · incl. ${data.marginTotals.miscSalesCount} ${
-                      data.marginTotals.miscSalesCount === 1
-                        ? 'vario'
-                        : 'varios'
+                {data.marginTotals.salesCount === 1 ? 'ítem' : 'ítems'}
+              </span>
+            </div>
+
+            <div className="metric-cell">
+              <span className="kpi-label">Efectivo vs. Fiado</span>
+              {data.paymentSummary.totalRevenueClp > 0 ? (
+                <>
+                  <div className="payment-split-values tabular-nums">
+                    <span className="payment-split-cash">
+                      <strong>
+                        {formatPercent(data.paymentSummary.cashPct)}
+                      </strong>{' '}
+                      Ef. ({formatClp(data.paymentSummary.cashRevenueClp)})
+                    </span>
+                    <span className="payment-split-fiado">
+                      <strong>
+                        {formatPercent(data.paymentSummary.fiadoPct)}
+                      </strong>{' '}
+                      Fiado ({formatClp(data.paymentSummary.fiadoRevenueClp)})
+                    </span>
+                  </div>
+                  <div className="payment-split-bar" aria-hidden="true">
+                    <div
+                      className="payment-split-bar-cash"
+                      style={{
+                        width: `${data.paymentSummary.cashPct ?? 0}%`,
+                      }}
+                    />
+                    <div
+                      className="payment-split-bar-fiado"
+                      style={{
+                        width: `${data.paymentSummary.fiadoPct ?? 0}%`,
+                      }}
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <strong className="kpi-value">$0</strong>
+                  <span className="reports-kpi-meta">
+                    Sin ventas en el período
+                  </span>
+                </>
+              )}
+            </div>
+
+            <div className="metric-cell">
+              <span className="kpi-label">Ticket promedio</span>
+              <strong className="kpi-value">
+                {data.paymentSummary.checkoutCount > 0
+                  ? formatClp(data.paymentSummary.averageTicketClp)
+                  : '—'}
+              </strong>
+              <span className="reports-kpi-meta tabular-nums">
+                {data.paymentSummary.checkoutCount > 0
+                  ? `Promedio en ${data.paymentSummary.checkoutCount} ${
+                      data.paymentSummary.checkoutCount === 1
+                        ? 'cuenta cobrada'
+                        : 'cuentas cobradas'
                     }`
-                  : ''}
+                  : 'Sin cuentas en el período'}
               </span>
             </div>
 
             <div
-              className={`kpi-card ${
+              className={`metric-cell ${
                 data.marginTotals.trueMarginClp < 0
-                  ? 'kpi-card--danger'
+                  ? 'metric-cell--danger'
                   : data.marginTotals.revenueClp > 0
-                    ? 'kpi-card--success'
+                    ? 'metric-cell--success'
                     : ''
               }`}
             >
-              <span className="kpi-label">Margen real estimado</span>
+              <div className="kpi-label-row">
+                <span className="kpi-label">Margen real estimado</span>
+                {data.previousPeriod?.hasData &&
+                  data.previousPeriod.trueMarginChangePct !== null && (
+                    <span
+                      className={`kpi-delta-pill tabular-nums ${
+                        data.previousPeriod.trueMarginChangePct >= 0
+                          ? 'kpi-delta-pill--good'
+                          : 'kpi-delta-pill--bad'
+                      }`}
+                      title={`Margen real período anterior: ${formatClp(data.previousPeriod.trueMarginClp)}`}
+                    >
+                      {formatSignedPercent(
+                        data.previousPeriod.trueMarginChangePct
+                      )}
+                    </span>
+                  )}
+              </div>
               <strong className="kpi-value">
                 {formatClp(data.marginTotals.trueMarginClp)}
               </strong>
@@ -202,11 +346,26 @@ export function AnalyticsPanel() {
             </div>
 
             <div
-              className={`kpi-card ${
-                data.marginTotals.mermaLossClp > 0 ? 'kpi-card--warning' : ''
+              className={`metric-cell ${
+                data.marginTotals.mermaLossClp > 0 ? 'metric-cell--warning' : ''
               }`}
             >
-              <span className="kpi-label">Pérdida por merma</span>
+              <div className="kpi-label-row">
+                <span className="kpi-label">Pérdida por merma</span>
+                {data.previousPeriod?.hasData &&
+                  data.previousPeriod.mermaChangePct !== null && (
+                    <span
+                      className={`kpi-delta-pill tabular-nums ${
+                        data.previousPeriod.mermaChangePct <= 0
+                          ? 'kpi-delta-pill--good'
+                          : 'kpi-delta-pill--bad'
+                      }`}
+                      title={`Merma período anterior: ${formatClp(data.previousPeriod.mermaLossClp)}`}
+                    >
+                      {formatSignedPercent(data.previousPeriod.mermaChangePct)}
+                    </span>
+                  )}
+              </div>
               <strong className="kpi-value">
                 {formatClp(data.marginTotals.mermaLossClp)}
               </strong>
@@ -219,24 +378,651 @@ export function AnalyticsPanel() {
               </span>
             </div>
 
-            <div className="kpi-card">
-              <span className="kpi-label">Hora punta</span>
+            <div className="metric-cell">
+              <span className="kpi-label">Día y hora punta</span>
               <strong className="kpi-value">
-                {data.busiestHour ? `${data.busiestHour.label} hrs` : 'Sin datos'}
+                {data.busiestWeekday
+                  ? data.busiestWeekday.label
+                  : data.busiestHour
+                    ? `${data.busiestHour.label} hrs`
+                    : 'Sin datos'}
               </strong>
               <span className="reports-kpi-meta tabular-nums">
                 {data.busiestHour
-                  ? `${data.busiestHour.salesCount} ${
+                  ? `Hora peak: ${data.busiestHour.label} hrs (${data.busiestHour.salesCount} ${
                       data.busiestHour.salesCount === 1 ? 'venta' : 'ventas'
-                    } · ${formatClp(data.busiestHour.totalClp)}`
+                    })`
                   : 'Sin ventas en el período'}
               </span>
             </div>
-          </section>
+          </div>
+
+          {/* 0B. Actionable Executive Insights */}
+          {data.insights && data.insights.length > 0 && (
+            <div className="sheet-band sheet-band--compact">
+              <div className="sheet-section-header sheet-section-header--tight">
+                <div>
+                  <h3 className="panel-heading">Diagnóstico y oportunidades</h3>
+                  <p className="panel-subtitle">
+                    Hallazgos clave calculados automáticamente para proteger sus
+                    márgenes y planificar sus compras.
+                  </p>
+                </div>
+              </div>
+              <div className="insights-grid">
+                {data.insights.map((insight, idx) => (
+                  <div
+                    key={`${insight.tone}-${idx}`}
+                    className={`insight-card insight-card--${insight.tone}`}
+                  >
+                    <strong className="insight-card-title">
+                      {insight.title}
+                    </strong>
+                    <p className="insight-card-detail">{insight.detail}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 0C. Sales & Margin Timeline + Day-of-Week Rhythm */}
+          {(data.timeline || data.weekdayPattern) && (
+            <div className="sheet-band">
+              <div className="analytics-two-col">
+                {data.timeline && (
+                  <div className="subpanel analytics-chart-panel">
+                    <div className="analytics-subpanel-head">
+                      <div>
+                        <h4 className="subpanel-title">
+                          {data.timeline.granularity === 'day'
+                            ? 'Evolución diaria (7 días)'
+                            : data.timeline.granularity === 'week'
+                              ? 'Evolución semanal (30 días)'
+                              : `Evolución mes a mes (${getPeriodShortLabel(data.days)})`}
+                        </h4>
+                        <p className="table-subtext">
+                          Ingresos y margen real estimado por tramo para ver
+                          tendencia y estacionalidad.
+                        </p>
+                      </div>
+                    </div>
+
+                    {maxTimelineRevenue === 0 ? (
+                      <p className="empty-inline">
+                        Aún no hay ventas registradas en este período.
+                      </p>
+                    ) : (
+                      <div className="trend-bars-list">
+                        {data.timeline.buckets.map((bucket) => {
+                          const widthPct =
+                            maxTimelineRevenue > 0
+                              ? Math.round(
+                                  (bucket.revenueClp / maxTimelineRevenue) * 100
+                                )
+                              : 0;
+                          const isPeak =
+                            bucket.revenueClp > 0 &&
+                            bucket.revenueClp === maxTimelineRevenue;
+                          return (
+                            <div
+                              key={bucket.key}
+                              className={`trend-bar-row ${
+                                isPeak ? 'trend-bar-row--peak' : ''
+                              }`}
+                            >
+                              <span className="trend-bar-label">
+                                {bucket.label}
+                              </span>
+                              <div
+                                className="peak-hour-bar-track"
+                                aria-hidden="true"
+                              >
+                                <div
+                                  className="peak-hour-bar-fill"
+                                  style={{ width: `${widthPct}%` }}
+                                />
+                              </div>
+                              <div className="trend-bar-metrics tabular-nums">
+                                <strong>{formatClp(bucket.revenueClp)}</strong>
+                                <span
+                                  className={`table-subtext ${
+                                    bucket.trueMarginClp < 0
+                                      ? 'text-danger-strong'
+                                      : ''
+                                  }`}
+                                >
+                                  Mg: {formatClp(bucket.trueMarginClp)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {data.weekdayPattern && (
+                  <div className="subpanel analytics-chart-panel">
+                    <div className="analytics-subpanel-head">
+                      <div>
+                        <h4 className="subpanel-title">
+                          Ritmo por día de la semana
+                        </h4>
+                        <p className="table-subtext">
+                          Venta promedio por día (Lunes a Domingo) para saber
+                          cuándo conviene abastecer feria y almacén.
+                        </p>
+                      </div>
+                    </div>
+
+                    {maxWeekdayAvgRevenue === 0 ? (
+                      <p className="empty-inline">
+                        Sin suficientes ventas para calcular el ritmo semanal.
+                      </p>
+                    ) : (
+                      <div className="trend-bars-list">
+                        {data.weekdayPattern.map((slot) => {
+                          const widthPct =
+                            maxWeekdayAvgRevenue > 0
+                              ? Math.round(
+                                  (slot.avgRevenueClp / maxWeekdayAvgRevenue) *
+                                    100
+                                )
+                              : 0;
+                          const isBusiest =
+                            data.busiestWeekday !== null &&
+                            data.busiestWeekday !== undefined &&
+                            slot.weekday === data.busiestWeekday.weekday;
+                          return (
+                            <div
+                              key={slot.weekday}
+                              className={`trend-bar-row trend-bar-row--weekday ${
+                                isBusiest ? 'trend-bar-row--peak' : ''
+                              }`}
+                            >
+                              <span className="trend-bar-label">
+                                {slot.label}
+                                {isBusiest && (
+                                  <span className="pill pill--info pill--xs">
+                                    Fuerte
+                                  </span>
+                                )}
+                              </span>
+                              <div
+                                className="peak-hour-bar-track"
+                                aria-hidden="true"
+                              >
+                                <div
+                                  className="peak-hour-bar-fill trend-bar-fill--accent"
+                                  style={{ width: `${widthPct}%` }}
+                                />
+                              </div>
+                              <div className="trend-bar-metrics tabular-nums">
+                                <strong>{formatClp(slot.avgRevenueClp)}</strong>
+                                <span className="table-subtext">
+                                  prom./día · {slot.avgSalesCount} ítems
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 0D. Weekly Purchase & Demand Guide (Feria 1-2x/week + All Store Products) */}
+          {data.weeklyDemandGuide && (() => {
+            const feriaList = data.weeklyDemandGuide.feria;
+            const generalList = data.weeklyDemandGuide.general;
+            const activeDemandTab: 'feria' | 'general' =
+              demandTab === 'feria' && feriaList.length === 0 && generalList.length > 0
+                ? 'general'
+                : demandTab === 'general' && generalList.length === 0 && feriaList.length > 0
+                  ? 'feria'
+                  : demandTab;
+            const rows = activeDemandTab === 'feria' ? feriaList : generalList;
+            const spanDays = data.weeklyDemandGuide.effectiveSpanDays;
+
+            return (
+              <div className="sheet-band">
+                <div className="sheet-section-header">
+                  <div>
+                    <h3 className="panel-heading">
+                      Guía de compra semanal (Feria y todo el almacén)
+                    </h3>
+                    <p className="panel-subtitle">
+                      Estima cuánto rota cada producto por semana según el
+                      período elegido ({getPeriodShortLabel(data.days)}
+                      {spanDays < data.days
+                        ? ` · normalizado a ${spanDays} ${spanDays === 1 ? 'día activo' : 'días activos'}`
+                        : ''}
+                      ). Incluye sugerencia por ida a la feria (2×/semana) y
+                      cobertura actual de stock.
+                    </p>
+                  </div>
+
+                  <div
+                    className="inventory-subtabs"
+                    role="tablist"
+                    aria-label="Tipo de guía de compra"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeDemandTab === 'feria'}
+                      className={`subtab-btn subtab-btn--compact ${
+                        activeDemandTab === 'feria' ? 'subtab-btn--active' : ''
+                      }`}
+                      onClick={() => setDemandTab('feria')}
+                    >
+                      Feria · Verduras y Frutas ({feriaList.length})
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeDemandTab === 'general'}
+                      className={`subtab-btn subtab-btn--compact ${
+                        activeDemandTab === 'general'
+                          ? 'subtab-btn--active'
+                          : ''
+                      }`}
+                      onClick={() => setDemandTab('general')}
+                    >
+                      Todo el almacén ({generalList.length})
+                    </button>
+                  </div>
+                </div>
+
+                {rows.length === 0 ? (
+                  <EmptyState
+                    icon={<BoxIcon size={20} />}
+                    title={
+                      activeDemandTab === 'feria'
+                        ? 'Sin ventas de verduras o frutas en este período'
+                        : 'Sin ventas de abarrotes, bebidas o pan en este período'
+                    }
+                    description="A medida que registre ventas en el mostrador, aquí aparecerá el consumo semanal estimado para planificar cada compra."
+                    compact
+                  />
+                ) : (
+                  <div className="table-scroll">
+                    <table className="catalog-table">
+                      <thead>
+                        <tr>
+                          <th>Producto</th>
+                          <th className="col-num">Stock actual</th>
+                          <th className="col-num">Consumo / sem</th>
+                          <th className="col-num">
+                            {activeDemandTab === 'feria'
+                              ? 'Por ida a feria (2×/sem)'
+                              : 'Packs / sem'}
+                          </th>
+                          <th className="col-num">Cobertura</th>
+                          <th className="col-num">
+                            {activeDemandTab === 'feria'
+                              ? 'Merma'
+                              : 'Ventas período'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((item) => (
+                          <tr
+                            key={`demand-${item.productId}`}
+                            className={
+                              activeDemandTab === 'feria' &&
+                              item.highWasteWarning
+                                ? 'produce-highlight-row'
+                                : ''
+                            }
+                          >
+                            <td>
+                              <div className="cell-product-name">
+                                <div className="cell-badges">
+                                  <strong>{item.productName}</strong>
+                                  {item.brand && (
+                                    <span className="pill pill--brand pill--xs">
+                                      {item.brand}
+                                    </span>
+                                  )}
+                                  {item.formatLabel && (
+                                    <span className="pill pill--format pill--xs">
+                                      {item.formatLabel}
+                                    </span>
+                                  )}
+                                  {item.supplierName && (
+                                    <span className="pill pill--supplier pill--xs">
+                                      {item.supplierName}
+                                    </span>
+                                  )}
+                                  {item.highWasteWarning && (
+                                    <span className="pill pill--danger pill--xs">
+                                      Merma alta · bajar volumen
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="table-subtext">
+                                  {CATEGORY_LABELS[item.category]}
+                                  {item.defaultPackSize !== null
+                                    ? ` · Pack ×${item.defaultPackSize}`
+                                    : ''}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="col-num tabular-nums">
+                              <strong
+                                className={
+                                  item.stockAmount <= 0
+                                    ? 'text-danger-strong'
+                                    : ''
+                                }
+                              >
+                                {formatStockAmount(
+                                  item.stockAmount,
+                                  item.pricingMode
+                                )}
+                              </strong>
+                            </td>
+                            <td className="col-num tabular-nums">
+                              <strong>
+                                {formatStockAmount(
+                                  item.avgPerWeek,
+                                  item.pricingMode
+                                )}
+                              </strong>
+                            </td>
+                            <td className="col-num tabular-nums">
+                              {activeDemandTab === 'feria' ? (
+                                <span className="pill pill--info">
+                                  {formatStockAmount(
+                                    item.suggestedTwiceWeekly,
+                                    item.pricingMode
+                                  )}
+                                </span>
+                              ) : item.suggestedWeeklyPacks !== null ? (
+                                <span className="pill pill--info">
+                                  {item.suggestedWeeklyPacks}{' '}
+                                  {item.suggestedWeeklyPacks === 1
+                                    ? 'pack'
+                                    : 'packs'}
+                                </span>
+                              ) : (
+                                <span className="table-subtext">—</span>
+                              )}
+                            </td>
+                            <td className="col-num tabular-nums">
+                              {item.estimatedDaysOfStock !== null ? (
+                                <span
+                                  className={`pill ${
+                                    item.estimatedDaysOfStock <= 3
+                                      ? 'pill--danger'
+                                      : item.estimatedDaysOfStock <= 7
+                                        ? 'pill--warning'
+                                        : 'pill--success'
+                                  }`}
+                                >
+                                  {item.estimatedDaysOfStock === 0
+                                    ? 'Sin stock'
+                                    : `~${item.estimatedDaysOfStock}d`}
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="col-num tabular-nums">
+                              {activeDemandTab === 'feria' ? (
+                                item.mermaRatePct > 0 ? (
+                                  <span
+                                    className={
+                                      item.highWasteWarning
+                                        ? 'text-danger-strong'
+                                        : 'text-warning-strong'
+                                    }
+                                  >
+                                    {formatPercent(item.mermaRatePct)}
+                                  </span>
+                                ) : (
+                                  <span className="table-subtext">0%</span>
+                                )
+                              ) : (
+                                <strong>{formatClp(item.revenueClp)}</strong>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* 0E. Margin Alerts & Top Merma Culprits */}
+          {(data.marginAlerts || data.mermaCulprits) && (
+            <div className="sheet-band">
+              <div className="sheet-section-header">
+                <div>
+                  <h3 className="panel-heading">
+                    Control de rentabilidad: precios por revisar y fugas por
+                    merma
+                  </h3>
+                  <p className="panel-subtitle">
+                    Detecta productos activos vendidos bajo costo o con margen
+                    menor al 15%, junto a los productos que más dinero pierden
+                    por merma.
+                  </p>
+                </div>
+              </div>
+
+              {/* Margin Alerts */}
+              {data.marginAlerts && (
+                <div className="analytics-subblock">
+                  <div className="analytics-subblock-header">
+                    <h4 className="subpanel-title">
+                      Alertas de margen en catálogo (vigente)
+                    </h4>
+                    {data.marginAlerts.length > 0 && (
+                      <span className="pill pill--danger tabular-nums">
+                        {data.marginAlerts.length}{' '}
+                        {data.marginAlerts.length === 1
+                          ? 'precio por revisar'
+                          : 'precios por revisar'}
+                      </span>
+                    )}
+                  </div>
+
+                  {data.marginAlerts.length === 0 ? (
+                    <div className="analytics-ok-banner" role="status">
+                      Todos sus productos activos con costo ingresado tienen un
+                      margen saludable (15% o superior).
+                    </div>
+                  ) : (
+                    <div className="table-scroll">
+                      <table className="catalog-table catalog-table--compact">
+                        <thead>
+                          <tr>
+                            <th>Producto</th>
+                            <th className="col-num">Costo</th>
+                            <th className="col-num">Venta actual</th>
+                            <th className="col-num">Margen</th>
+                            <th className="col-num">Sugerido (25%)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {data.marginAlerts.map((alert) => (
+                            <tr key={`margin-alert-${alert.productId}`}>
+                              <td>
+                                <div className="cell-product-name">
+                                  <div className="cell-badges">
+                                    <strong>{alert.productName}</strong>
+                                    {alert.brand && (
+                                      <span className="pill pill--brand pill--xs">
+                                        {alert.brand}
+                                      </span>
+                                    )}
+                                    {alert.formatLabel && (
+                                      <span className="pill pill--format pill--xs">
+                                        {alert.formatLabel}
+                                      </span>
+                                    )}
+                                    <span
+                                      className={`pill pill--xs ${
+                                        alert.severity === 'loss'
+                                          ? 'pill--danger'
+                                          : 'pill--warning'
+                                      }`}
+                                    >
+                                      {alert.severity === 'loss'
+                                        ? 'Sin ganancia / pérdida'
+                                        : 'Margen bajo'}
+                                    </span>
+                                  </div>
+                                  <div className="table-subtext">
+                                    {CATEGORY_LABELS[alert.category]}
+                                    {alert.supplierName
+                                      ? ` · ${alert.supplierName}`
+                                      : ''}
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="col-num tabular-nums">
+                                {formatPriceWithUnit(
+                                  alert.costClp,
+                                  alert.pricingMode
+                                )}
+                              </td>
+                              <td className="col-num tabular-nums">
+                                <strong>
+                                  {formatPriceWithUnit(
+                                    alert.salePriceClp,
+                                    alert.pricingMode
+                                  )}
+                                </strong>
+                              </td>
+                              <td className="col-num tabular-nums">
+                                <strong
+                                  className={
+                                    alert.severity === 'loss'
+                                      ? 'text-danger-strong'
+                                      : 'text-warning-strong'
+                                  }
+                                >
+                                  {formatPercent(alert.marginPct)}
+                                </strong>
+                              </td>
+                              <td className="col-num tabular-nums">
+                                <span className="pill pill--success">
+                                  {formatPriceWithUnit(
+                                    alert.suggestedPriceClp,
+                                    alert.pricingMode
+                                  )}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Merma Culprits */}
+              {data.mermaCulprits && data.mermaCulprits.length > 0 && (
+                <div className="analytics-subblock analytics-subblock--spaced">
+                  <div className="analytics-subblock-header">
+                    <h4 className="subpanel-title">
+                      Productos con mayor pérdida por merma (
+                      {getPeriodShortLabel(data.days)})
+                    </h4>
+                  </div>
+                  <div className="table-scroll">
+                    <table className="catalog-table catalog-table--compact">
+                      <thead>
+                        <tr>
+                          <th>Producto</th>
+                          <th className="col-num">Registros</th>
+                          <th className="col-num">Cantidad perdida</th>
+                          <th className="col-num">Pérdida ($)</th>
+                          <th className="col-num">% Desperdicio</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {data.mermaCulprits.map((item) => (
+                          <tr key={`merma-culprit-${item.productId}`}>
+                            <td>
+                              <div className="cell-product-name">
+                                <div className="cell-badges">
+                                  <strong>{item.productName}</strong>
+                                  {item.brand && (
+                                    <span className="pill pill--brand pill--xs">
+                                      {item.brand}
+                                    </span>
+                                  )}
+                                  {item.formatLabel && (
+                                    <span className="pill pill--format pill--xs">
+                                      {item.formatLabel}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="table-subtext">
+                                  {CATEGORY_LABELS[item.category]}
+                                  {item.supplierName
+                                    ? ` · ${item.supplierName}`
+                                    : ''}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="col-num tabular-nums">
+                              {item.mermaCount}
+                            </td>
+                            <td className="col-num tabular-nums">
+                              {item.totalGrams > 0
+                                ? formatWeightSmart(item.totalGrams)
+                                : formatStockAmount(
+                                    item.totalQuantity,
+                                    item.pricingMode
+                                  )}
+                            </td>
+                            <td className="col-num tabular-nums">
+                              <strong className="text-danger-strong">
+                                -{formatClp(item.mermaLossClp)}
+                              </strong>
+                            </td>
+                            <td className="col-num tabular-nums">
+                              {item.mermaRatePct !== null ? (
+                                <span
+                                  className={`pill ${
+                                    item.mermaRatePct >= 10
+                                      ? 'pill--danger'
+                                      : 'pill--warning'
+                                  }`}
+                                >
+                                  {formatPercent(item.mermaRatePct)}
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 1. True Margin by Category */}
-          <section className="panel">
-            <div className="reports-section-header">
+          <div className="sheet-band">
+            <div className="sheet-section-header">
               <div>
                 <h3 className="panel-heading">
                   Margen real por categoría (descontando merma)
@@ -486,18 +1272,456 @@ export function AnalyticsPanel() {
                 </div>
               </>
             )}
-          </section>
+          </div>
 
-          {/* 2. Top Sellers */}
-          <section className="panel">
-            <div className="reports-section-header">
+          {/* 1B. Supplier Performance (7 / 30 days) */}
+          <div className="sheet-band">
+            <div className="sheet-section-header">
               <div>
                 <h3 className="panel-heading">
-                  Productos más vendidos ({data.days} días)
+                  Rendimiento por proveedor ({data.days} días)
                 </h3>
                 <p className="panel-subtitle">
-                  Ranking de productos del catálogo por ingresos ($), unidades/atados
-                  y kilos vendidos.
+                  Ingresos, costo, merma y margen real agrupados según el
+                  proveedor principal asignado a cada producto en el catálogo
+                  (Coca-Cola, CCU, Fruna, Feria, etc.).
+                </p>
+              </div>
+            </div>
+
+            {data.supplierPerformance.length === 0 ? (
+              <EmptyState
+                icon={<BoxIcon size={20} />}
+                title={`Sin ventas de catálogo por proveedor en los últimos ${data.days} días`}
+                description="Asigna el proveedor a tus productos en Catálogo (ej. Coca-Cola, CCU, Fruna) y al registrar ventas aquí verás qué distribuidoras dejan más ganancia."
+                compact
+              />
+            ) : (
+              <div className="table-scroll">
+                <table className="catalog-table">
+                  <thead>
+                    <tr>
+                      <th>Proveedor</th>
+                      <th className="col-num">Volumen vendido</th>
+                      <th className="col-num">Ingresos</th>
+                      <th className="col-num">Costo</th>
+                      <th className="col-num">Merma</th>
+                      <th className="col-num">Margen real</th>
+                      <th className="col-num">% Real</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.supplierPerformance.map((row) => {
+                      const hasZeroCost = row.zeroCostSalesCount > 0;
+                      const volumeParts: string[] = [];
+                      if (row.unitsSold > 0) {
+                        volumeParts.push(
+                          `${row.unitsSold.toLocaleString('es-CL')} unid.`
+                        );
+                      }
+                      if (row.gramsSold > 0) {
+                        volumeParts.push(formatWeightSmart(row.gramsSold));
+                      }
+
+                      return (
+                        <tr key={row.supplierName ?? '__none__'}>
+                          <td>
+                            <div className="cell-product-name">
+                              <div className="cell-badges">
+                                {row.supplierName ? (
+                                  <span className="pill pill--supplier">
+                                    {row.supplierName}
+                                  </span>
+                                ) : (
+                                  <span className="pill pill--muted">
+                                    Sin proveedor
+                                  </span>
+                                )}
+                                {hasZeroCost && (
+                                  <span className="pill pill--warning">
+                                    Ítems sin costo
+                                  </span>
+                                )}
+                              </div>
+                              <div className="table-subtext">
+                                {row.productCount}{' '}
+                                {row.productCount === 1
+                                  ? 'producto'
+                                  : 'productos'}{' '}
+                                · {row.salesCount}{' '}
+                                {row.salesCount === 1 ? 'venta' : 'ventas'}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="col-num tabular-nums">
+                            {volumeParts.length > 0
+                              ? volumeParts.join(' · ')
+                              : '—'}
+                          </td>
+                          <td className="col-num">
+                            {formatClp(row.revenueClp)}
+                          </td>
+                          <td className="col-num">
+                            {formatClp(row.costOfGoodsClp)}
+                          </td>
+                          <td className="col-num">
+                            {row.mermaLossClp > 0 ? (
+                              <span className="text-danger-strong">
+                                -{formatClp(row.mermaLossClp)}
+                              </span>
+                            ) : (
+                              '$0'
+                            )}
+                          </td>
+                          <td className="col-num">
+                            <strong
+                              className={
+                                row.trueMarginClp < 0
+                                  ? 'text-danger-strong'
+                                  : ''
+                              }
+                            >
+                              {formatClp(row.trueMarginClp)}
+                            </strong>
+                          </td>
+                          <td className="col-num">
+                            {row.trueMarginPct !== null
+                              ? `${hasZeroCost ? '~' : ''}${formatPercent(
+                                  row.trueMarginPct
+                                )}`
+                              : '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* 1B-2. Performance by Product Family & Brand (Mayonesa vs Ketchup / Hellmann's vs JB) */}
+          {((data.groupPerformance && data.groupPerformance.length > 0) ||
+            (data.brandPerformance && data.brandPerformance.length > 0)) && (() => {
+            const groups = data.groupPerformance ?? [];
+            const brands = data.brandPerformance ?? [];
+            const effectiveMode: 'group' | 'brand' =
+              attributeView === 'group' && groups.length > 0
+                ? 'group'
+                : brands.length > 0
+                  ? 'brand'
+                  : 'group';
+            const rows = effectiveMode === 'group' ? groups : brands;
+
+            return (
+              <div className="sheet-band">
+                <div className="sheet-section-header">
+                  <div>
+                    <h3 className="panel-heading">
+                      Rendimiento por tipo y marca ({data.days} días)
+                    </h3>
+                    <p className="panel-subtitle">
+                      Compare familias de productos (ej: Mayonesa, Ketchup) y
+                      marcas (ej: Hellmann&apos;s vs. JB) según ventas, volumen
+                      y margen real.
+                    </p>
+                  </div>
+
+                  {groups.length > 0 && brands.length > 0 && (
+                    <div
+                      className="inventory-subtabs"
+                      role="tablist"
+                      aria-label="Agrupar por tipo o marca"
+                    >
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveMode === 'group'}
+                        className={`subtab-btn subtab-btn--compact ${
+                          effectiveMode === 'group' ? 'subtab-btn--active' : ''
+                        }`}
+                        onClick={() => setAttributeView('group')}
+                      >
+                        Por tipo ({groups.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={effectiveMode === 'brand'}
+                        className={`subtab-btn subtab-btn--compact ${
+                          effectiveMode === 'brand' ? 'subtab-btn--active' : ''
+                        }`}
+                        onClick={() => setAttributeView('brand')}
+                      >
+                        Por marca ({brands.length})
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="table-scroll">
+                  <table className="catalog-table">
+                    <thead>
+                      <tr>
+                        <th>
+                          {effectiveMode === 'group'
+                            ? 'Tipo / familia'
+                            : 'Marca'}
+                        </th>
+                        <th className="col-num">Volumen vendido</th>
+                        <th className="col-num">Ingresos</th>
+                        <th className="col-num">Costo</th>
+                        <th className="col-num">Merma</th>
+                        <th className="col-num">Margen real</th>
+                        <th className="col-num">% Real</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((row) => {
+                        const hasZeroCost = row.zeroCostSalesCount > 0;
+                        const volumeParts: string[] = [];
+                        if (row.unitsSold > 0) {
+                          volumeParts.push(
+                            `${row.unitsSold.toLocaleString('es-CL')} unid.`
+                          );
+                        }
+                        if (row.gramsSold > 0) {
+                          volumeParts.push(formatWeightSmart(row.gramsSold));
+                        }
+                        return (
+                          <tr key={row.label}>
+                            <td>
+                              <div className="cell-product-name">
+                                <div className="cell-badges">
+                                  <span
+                                    className={`pill ${
+                                      effectiveMode === 'group'
+                                        ? 'pill--group'
+                                        : 'pill--brand'
+                                    }`}
+                                  >
+                                    {row.label}
+                                  </span>
+                                  {hasZeroCost && (
+                                    <span className="pill pill--warning">
+                                      Ítems sin costo
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="table-subtext">
+                                  {row.productCount}{' '}
+                                  {row.productCount === 1
+                                    ? 'presentación'
+                                    : 'presentaciones'}{' '}
+                                  · {row.salesCount}{' '}
+                                  {row.salesCount === 1 ? 'venta' : 'ventas'}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="col-num tabular-nums">
+                              {volumeParts.length > 0
+                                ? volumeParts.join(' · ')
+                                : '—'}
+                            </td>
+                            <td className="col-num">
+                              {formatClp(row.revenueClp)}
+                            </td>
+                            <td className="col-num">
+                              {formatClp(row.costOfGoodsClp)}
+                            </td>
+                            <td className="col-num">
+                              {row.mermaLossClp > 0 ? (
+                                <span className="text-danger-strong">
+                                  -{formatClp(row.mermaLossClp)}
+                                </span>
+                              ) : (
+                                '$0'
+                              )}
+                            </td>
+                            <td className="col-num">
+                              <strong
+                                className={
+                                  row.trueMarginClp < 0
+                                    ? 'text-danger-strong'
+                                    : ''
+                                }
+                              >
+                                {formatClp(row.trueMarginClp)}
+                              </strong>
+                            </td>
+                            <td className="col-num">
+                              {row.trueMarginPct !== null
+                                ? `${hasZeroCost ? '~' : ''}${formatPercent(
+                                    row.trueMarginPct
+                                  )}`
+                                : '—'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* 1C. Quick Restock List by Supplier (Current Stock) */}
+          <div className="sheet-band">
+            <div className="sheet-section-header">
+              <div>
+                <h3 className="panel-heading">
+                  Lista rápida de reposición por proveedor
+                </h3>
+                <p className="panel-subtitle">
+                  Productos activos con stock igual o inferior a su mínimo,
+                  agrupados por distribuidor para preparar el pedido antes de
+                  que llegue el camión.
+                </p>
+              </div>
+              {data.restockTotalProducts > 0 && (
+                <span className="pill pill--warning tabular-nums">
+                  {data.restockTotalProducts}{' '}
+                  {data.restockTotalProducts === 1
+                    ? 'producto por reponer'
+                    : 'productos por reponer'}
+                </span>
+              )}
+            </div>
+
+            {data.restockBySupplier.length === 0 ? (
+              <EmptyState
+                icon={<BoxIcon size={20} />}
+                title="Todo tu stock está sobre el mínimo"
+                description="Cuando un producto baje de su stock mínimo configurado (o 5 unid. / 2 kg por defecto), aparecerá aquí agrupado por proveedor."
+                compact
+              />
+            ) : (
+              <div className="restock-groups-grid">
+                {data.restockBySupplier.map((group) => (
+                  <div
+                    key={group.supplierName ?? '__none__'}
+                    className="subpanel restock-group-card"
+                  >
+                    <div className="restock-group-header">
+                      <div className="cell-badges">
+                        <h4 className="subpanel-title restock-group-title">
+                          {group.supplierName ?? 'Sin proveedor asignado'}
+                        </h4>
+                        <span className="pill pill--neutral tabular-nums">
+                          {group.itemCount}{' '}
+                          {group.itemCount === 1 ? 'ítem' : 'ítems'}
+                        </span>
+                      </div>
+                      <div className="restock-group-actions">
+                        {group.urgentCount > 0 && (
+                          <span className="pill pill--danger tabular-nums">
+                            {group.urgentCount} sin stock
+                          </span>
+                        )}
+                        {onPrepareRestockOrder && group.items.length > 0 && (
+                          <button
+                            type="button"
+                            className="btn btn--secondary btn--sm"
+                            onClick={() =>
+                              onPrepareRestockOrder(
+                                group.supplierName,
+                                group.items.map((item) => item.productId)
+                              )
+                            }
+                          >
+                            <span>Preparar pedido</span>
+                            <ArrowRightIcon size={14} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <ul className="restock-item-list">
+                      {group.items.map((item) => (
+                        <li
+                          key={item.productId}
+                          className="restock-item-row"
+                        >
+                          <div className="restock-item-main">
+                            <div className="cell-badges">
+                              <strong>{item.productName}</strong>
+                              {item.brand && (
+                                <span className="pill pill--brand pill--xs">
+                                  {item.brand}
+                                </span>
+                              )}
+                              {item.formatLabel && (
+                                <span className="pill pill--format pill--xs">
+                                  {item.formatLabel}
+                                </span>
+                              )}
+                              <span
+                                className={`pill ${
+                                  item.status === 'negative'
+                                    ? 'pill--danger'
+                                    : 'pill--warning'
+                                }`}
+                              >
+                                {item.status === 'negative'
+                                  ? 'Negativo'
+                                  : item.status === 'empty'
+                                    ? 'Sin stock'
+                                    : 'Stock bajo'}
+                              </span>
+                            </div>
+                            <span className="table-subtext tabular-nums">
+                              {CATEGORY_LABELS[item.category]} · Mín:{' '}
+                              {formatStockAmount(
+                                item.effectiveMinStockAmount,
+                                item.pricingMode
+                              )}
+                              {item.defaultPackSize !== null
+                                ? ` · Pack ×${item.defaultPackSize}`
+                                : ''}
+                            </span>
+                          </div>
+                          <div className="restock-item-right tabular-nums">
+                            <strong
+                              className={
+                                item.status === 'negative'
+                                  ? 'text-danger-strong'
+                                  : 'text-warning-strong'
+                              }
+                            >
+                              {formatStockAmount(
+                                item.stockAmount,
+                                item.pricingMode
+                              )}
+                            </strong>
+                            {item.suggestedPacks !== null &&
+                              item.defaultPackSize !== null && (
+                                <span className="table-subtext">
+                                  Sugerido: {item.suggestedPacks}{' '}
+                                  {item.suggestedPacks === 1 ? 'pack' : 'packs'}
+                                </span>
+                              )}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 2. Top Sellers */}
+          <div className="sheet-band">
+            <div className="sheet-section-header">
+              <div>
+                <h3 className="panel-heading">
+                  Productos más vendidos y más rentables (
+                  {getPeriodShortLabel(data.days)})
+                </h3>
+                <p className="panel-subtitle">
+                  Ranking de productos del catálogo por ganancia real ($),
+                  ingresos ($), unidades/atados y kilos vendidos.
                 </p>
               </div>
             </div>
@@ -507,7 +1731,7 @@ export function AnalyticsPanel() {
             data.topSellers.byWeight.length === 0 ? (
               <EmptyState
                 icon={<ReceiptIcon size={20} />}
-                title={`Sin ventas de catálogo en los últimos ${data.days} días`}
+                title={`Sin ventas de catálogo en los últimos ${getPeriodShortLabel(data.days)}`}
                 description={
                   data.marginTotals.miscSalesCount > 0
                     ? `En este período solo hay ${data.marginTotals.miscSalesCount} ${
@@ -517,13 +1741,59 @@ export function AnalyticsPanel() {
                       } de Producto vario (${formatClp(
                         data.marginTotals.miscRevenueClp
                       )}). Las ventas de productos del catálogo aparecerán aquí.`
-                    : 'A medida que registres ventas en el mostrador rápido, aquí aparecerán los productos que más ingresos, unidades y kilos mueven.'
+                    : 'A medida que registres ventas en el mostrador rápido, aquí aparecerán los productos que más ganancia, ingresos, unidades y kilos mueven.'
                 }
                 compact
               />
             ) : (
               <>
-                <div className="top-sellers-grid">
+                <div className="top-sellers-grid top-sellers-grid--4">
+                  <div className="subpanel">
+                    <h4 className="subpanel-title">
+                      Por ganancia real ($)
+                    </h4>
+                    {!data.topSellers.byProfit ||
+                    data.topSellers.byProfit.length === 0 ? (
+                      <p className="empty-inline">
+                        Agregue costos en Catálogo o registre compras para ver
+                        los productos que más ganancia real dejan.
+                      </p>
+                    ) : (
+                      <ol className="ranked-list">
+                        {data.topSellers.byProfit.map((item, idx) => (
+                          <li
+                            key={`profit-${item.productId}`}
+                            className="ranked-item"
+                          >
+                            <div className="ranked-item-left">
+                              <span
+                                className={`ranked-rank-badge ${
+                                  idx === 0 ? 'ranked-rank-badge--top' : ''
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <div>
+                                <strong>{item.productName}</strong>
+                                <div className="table-subtext tabular-nums">
+                                  {item.brand ? `${item.brand} · ` : ''}
+                                  Ventas: {formatClp(item.totalRevenueClp)}
+                                  {item.trueMarginPct !== null &&
+                                  item.trueMarginPct !== undefined
+                                    ? ` · ${formatPercent(item.trueMarginPct)}`
+                                    : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <strong className="tabular-nums text-success-strong">
+                              {formatClp(item.trueProfitClp ?? 0)}
+                            </strong>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+
                   <div className="subpanel">
                     <h4 className="subpanel-title">Por ingresos ($)</h4>
                     {data.topSellers.byRevenue.length === 0 ? (
@@ -546,6 +1816,10 @@ export function AnalyticsPanel() {
                               <div>
                                 <strong>{item.productName}</strong>
                                 <div className="table-subtext">
+                                  {item.brand ? `${item.brand} · ` : ''}
+                                  {item.formatLabel
+                                    ? `${item.formatLabel} · `
+                                    : ''}
                                   {CATEGORY_LABELS[item.category]} ·{' '}
                                   {item.salesCount}{' '}
                                   {item.salesCount === 1 ? 'venta' : 'ventas'}
@@ -658,11 +1932,11 @@ export function AnalyticsPanel() {
                 )}
               </>
             )}
-          </section>
+          </div>
 
           {/* 3. Peak Hours */}
-          <section className="panel">
-            <div className="reports-section-header">
+          <div className="sheet-band">
+            <div className="sheet-section-header">
               <div>
                 <h3 className="panel-heading">
                   Horas punta ({data.days} días · hora local Chile)
@@ -735,11 +2009,11 @@ export function AnalyticsPanel() {
                 })}
               </div>
             )}
-          </section>
+          </div>
 
           {/* 4. Supplier / Feria Price Creep (All-time) */}
-          <section className="panel">
-            <div className="reports-section-header">
+          <div className="sheet-band">
+            <div className="sheet-section-header">
               <div>
                 <h3 className="panel-heading">
                   Variación de costos en proveedores y feria (historial
@@ -798,6 +2072,21 @@ export function AnalyticsPanel() {
                             <div className="cell-product-name">
                               <div className="cell-badges">
                                 <strong>{item.productName}</strong>
+                                {item.brand && (
+                                  <span className="pill pill--brand">
+                                    {item.brand}
+                                  </span>
+                                )}
+                                {item.formatLabel && (
+                                  <span className="pill pill--format">
+                                    {item.formatLabel}
+                                  </span>
+                                )}
+                                {item.supplierName && (
+                                  <span className="pill pill--supplier">
+                                    {item.supplierName}
+                                  </span>
+                                )}
                                 {costSqueezesPrice &&
                                   item.currentSalePriceClp !== null && (
                                     <span
@@ -886,11 +2175,266 @@ export function AnalyticsPanel() {
                 </table>
               </div>
             )}
-          </section>
+          </div>
+
+          {/* 4B. Inventory Cash & Turnover (DOMAIN.md §6) */}
+          {data.inventoryCash && (
+            <div className="sheet-band">
+              <div className="sheet-section-header">
+                <div>
+                  <h3 className="panel-heading">
+                    Capital en inventario y rotación ({data.days} días)
+                  </h3>
+                  <p className="panel-subtitle">
+                    Cuánto dinero hay invertido en estantería y qué productos se
+                    mueven rápido versus cuáles mantienen capital detenido.
+                  </p>
+                </div>
+              </div>
+
+              <div className="metric-strip metric-strip--3 metric-strip--inset">
+                <div className="metric-cell metric-cell--brand">
+                  <span className="kpi-label">Capital en stock (al costo)</span>
+                  <strong className="kpi-value">
+                    {formatClp(data.inventoryCash.totalStockValueClp)}
+                  </strong>
+                  <span className="reports-kpi-meta tabular-nums">
+                    {data.inventoryCash.productsWithPositiveStockCount}{' '}
+                    {data.inventoryCash.productsWithPositiveStockCount === 1
+                      ? 'producto con stock positivo'
+                      : 'productos con stock positivo'}
+                  </span>
+                </div>
+
+                <div className="metric-cell metric-cell--success">
+                  <span className="kpi-label">Valor potencial a venta</span>
+                  <strong className="kpi-value">
+                    {formatClp(data.inventoryCash.totalRetailValueClp)}
+                  </strong>
+                  <span className="reports-kpi-meta tabular-nums">
+                    Margen potencial:{' '}
+                    {formatClp(
+                      Math.max(
+                        0,
+                        data.inventoryCash.totalRetailValueClp -
+                          data.inventoryCash.totalStockValueClp
+                      )
+                    )}
+                  </span>
+                </div>
+
+                <div
+                  className={`metric-cell ${
+                    data.inventoryCash.slowMovers.length > 0
+                      ? 'metric-cell--warning'
+                      : ''
+                  }`}
+                >
+                  <span className="kpi-label">
+                    Sin ventas en {data.days} días
+                  </span>
+                  <strong className="kpi-value">
+                    {data.inventoryCash.slowMovers.length}
+                  </strong>
+                  <span className="reports-kpi-meta">
+                    {data.inventoryCash.slowMovers.length === 0
+                      ? 'Todo el stock valorizado tuvo rotación'
+                      : 'Productos con stock detenido y capital invertido'}
+                  </span>
+                </div>
+              </div>
+
+              {data.inventoryCash.positiveStockZeroCostCount > 0 && (
+                <div className="analytics-callout analytics-callout--spaced" role="note">
+                  <strong>Nota sobre valorización de inventario:</strong>{' '}
+                  {data.inventoryCash.positiveStockZeroCostCount}{' '}
+                  {data.inventoryCash.positiveStockZeroCostCount === 1
+                    ? 'producto con stock positivo tiene'
+                    : 'productos con stock positivo tienen'}{' '}
+                  costo <strong>$0</strong>, por lo que no suma al capital
+                  invertido. Ingrese su costo en <strong>Catálogo</strong> o al
+                  registrar compras.
+                </div>
+              )}
+
+              {data.inventoryCash.byCategory.length > 0 && (
+                <div className="inventory-cash-categories" aria-label="Capital por categoría">
+                  {data.inventoryCash.byCategory.map((cat) => (
+                    <div
+                      key={cat.category}
+                      className="inventory-cash-cat-pill tabular-nums"
+                    >
+                      <span className="inventory-cash-cat-name">
+                        {CATEGORY_LABELS[cat.category]}
+                      </span>
+                      <strong>{formatClp(cat.stockValueClp)}</strong>
+                      {cat.sharePct !== null && (
+                        <span className="table-subtext">
+                          ({formatPercent(cat.sharePct)})
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {data.inventoryCash.productsWithPositiveStockCount === 0 ? (
+                <EmptyState
+                  icon={<BoxIcon size={20} />}
+                  title="Aún no hay stock positivo registrado"
+                  description="Registra compras o ajusta el stock físico en Inventario para conocer tu capital invertido y la velocidad de rotación."
+                  compact
+                />
+              ) : (
+                <div className="top-sellers-grid">
+                  <div className="subpanel">
+                    <h4 className="subpanel-title">
+                      Mayor capital inmovilizado
+                    </h4>
+                    {data.inventoryCash.topTiedUpCash.length === 0 ? (
+                      <p className="empty-inline">
+                        Sin productos con costo y stock positivo.
+                      </p>
+                    ) : (
+                      <ol className="ranked-list">
+                        {data.inventoryCash.topTiedUpCash.map((item, idx) => (
+                          <li
+                            key={`cash-${item.productId}`}
+                            className="ranked-item"
+                          >
+                            <div className="ranked-item-left">
+                              <span
+                                className={`ranked-rank-badge ${
+                                  idx === 0 ? 'ranked-rank-badge--top' : ''
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <div>
+                                <strong>{item.productName}</strong>
+                                <div className="table-subtext tabular-nums">
+                                  {formatStockAmount(
+                                    item.stockAmount,
+                                    item.pricingMode
+                                  )}
+                                  {item.supplierName
+                                    ? ` · ${item.supplierName}`
+                                    : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <strong className="tabular-nums">
+                              {formatClp(item.stockValueClp)}
+                            </strong>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+
+                  <div className="subpanel">
+                    <h4 className="subpanel-title">
+                      Stock detenido ({data.days} días sin ventas)
+                    </h4>
+                    {data.inventoryCash.slowMovers.length === 0 ? (
+                      <p className="empty-inline">
+                        ¡Excelente! Todo el stock valorizado tuvo ventas en este
+                        período.
+                      </p>
+                    ) : (
+                      <ol className="ranked-list">
+                        {data.inventoryCash.slowMovers.map((item, idx) => (
+                          <li
+                            key={`slow-${item.productId}`}
+                            className="ranked-item"
+                          >
+                            <div className="ranked-item-left">
+                              <span className="ranked-rank-badge">
+                                {idx + 1}
+                              </span>
+                              <div>
+                                <strong>{item.productName}</strong>
+                                <div className="table-subtext tabular-nums">
+                                  {formatStockAmount(
+                                    item.stockAmount,
+                                    item.pricingMode
+                                  )}{' '}
+                                  · {CATEGORY_LABELS[item.category]}
+                                </div>
+                              </div>
+                            </div>
+                            <strong className="tabular-nums text-warning-strong">
+                              {formatClp(item.stockValueClp)}
+                            </strong>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+
+                  <div className="subpanel">
+                    <h4 className="subpanel-title">
+                      Mayor rotación (cobertura estimada)
+                    </h4>
+                    {data.inventoryCash.fastMovers.length === 0 ? (
+                      <p className="empty-inline">
+                        Sin ventas recientes sobre productos con stock positivo.
+                      </p>
+                    ) : (
+                      <ol className="ranked-list">
+                        {data.inventoryCash.fastMovers.map((item, idx) => (
+                          <li
+                            key={`fast-${item.productId}`}
+                            className="ranked-item"
+                          >
+                            <div className="ranked-item-left">
+                              <span
+                                className={`ranked-rank-badge ${
+                                  idx === 0 ? 'ranked-rank-badge--top' : ''
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <div>
+                                <strong>{item.productName}</strong>
+                                <div className="table-subtext tabular-nums">
+                                  Stock:{' '}
+                                  {formatStockAmount(
+                                    item.stockAmount,
+                                    item.pricingMode
+                                  )}{' '}
+                                  · Vendió{' '}
+                                  {formatStockAmount(
+                                    item.soldAmount,
+                                    item.pricingMode
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={`pill tabular-nums ${
+                                (item.estimatedDaysOfStock ?? 99) <= 3
+                                  ? 'pill--danger'
+                                  : (item.estimatedDaysOfStock ?? 99) <= 7
+                                    ? 'pill--warning'
+                                    : 'pill--success'
+                              }`}
+                            >
+                              ~{item.estimatedDaysOfStock}d
+                            </span>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 5. Fiado Health Summary */}
-          <section className="panel">
-            <div className="reports-section-header">
+          <div className="sheet-band">
+            <div className="sheet-section-header">
               <div>
                 <h3 className="panel-heading">Salud del fiado (estado actual)</h3>
                 <p className="panel-subtitle">
@@ -899,8 +2443,8 @@ export function AnalyticsPanel() {
               </div>
             </div>
 
-            <div className="reports-kpi-grid reports-kpi-grid--3">
-              <div className="kpi-card kpi-card--brand">
+            <div className="metric-strip metric-strip--3 metric-strip--inset">
+              <div className="metric-cell metric-cell--brand">
                 <span className="kpi-label">Total por cobrar</span>
                 <strong className="kpi-value">
                   {formatClp(data.fiadoHealth.totalReceivableClp)}
@@ -914,9 +2458,9 @@ export function AnalyticsPanel() {
               </div>
 
               <div
-                className={`kpi-card ${
+                className={`metric-cell ${
                   data.fiadoHealth.neighborsOverLimitCount > 0
-                    ? 'kpi-card--warning'
+                    ? 'metric-cell--warning'
                     : ''
                 }`}
               >
@@ -932,9 +2476,9 @@ export function AnalyticsPanel() {
               </div>
 
               <div
-                className={`kpi-card ${
+                className={`metric-cell ${
                   data.fiadoHealth.oldestUnpaidDebtDays >= 14
-                    ? 'kpi-card--danger'
+                    ? 'metric-cell--danger'
                     : ''
                 }`}
               >
@@ -954,7 +2498,7 @@ export function AnalyticsPanel() {
 
             {data.fiadoHealth.neighborsOverLimit.length > 0 && (
               <div className="table-scroll reports-overlimit-table">
-                <table className="catalog-table">
+                <table className="catalog-table catalog-table--compact">
                   <thead>
                     <tr>
                       <th>Vecino sobre tope referencial</th>
@@ -991,9 +2535,9 @@ export function AnalyticsPanel() {
                 </table>
               </div>
             )}
-          </section>
+          </div>
         </>
       )}
-    </div>
+    </>
   );
 }

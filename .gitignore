@@ -1,9 +1,10 @@
 # Dependencies
 node_modules/
 
-# Local SQLite database, WAL/SHM files, runtime lock, and backups
+# Local SQLite database, WAL/SHM files, runtime lock, product images, and backups
 data/*.db*
 data/backups/
+data/product-images/
 data/server-runtime.json
 data/*.bak
 data/*.backup

@@ -5,48 +5,303 @@ import type {
   PricingMode,
   ProductCategory,
   PurchaseSourceType,
+  StoreConfig,
 } from '../types/domain';
 
-const MIN_CHILEAN_COIN_CLP = 10;
-const CHILEAN_ROUND_UP_THRESHOLD = 6;
-const GRAMS_PER_KILO = 1000;
-export const LOW_STOCK_UNIT_THRESHOLD = 5;
-export const LOW_STOCK_GRAMS_THRESHOLD = 2000;
+let minChileanCoinClp = 10;
+let chileanRoundUpThreshold = 6;
+let gramsPerKilo = 1000;
+export let LOW_STOCK_UNIT_THRESHOLD = 5;
+export let LOW_STOCK_GRAMS_THRESHOLD = 2000;
 
-const integerFormatter = new Intl.NumberFormat('es-CL', {
+let activeLocale = 'es-CL';
+let activeTimeZone = 'America/Santiago';
+
+let integerFormatter = new Intl.NumberFormat(activeLocale, {
   maximumFractionDigits: 0,
 });
 
-const kgFormatter = new Intl.NumberFormat('es-CL', {
+let kgFormatter = new Intl.NumberFormat(activeLocale, {
   minimumFractionDigits: 0,
   maximumFractionDigits: 3,
 });
 
-const decimalOneFormatter = new Intl.NumberFormat('es-CL', {
+let decimalOneFormatter = new Intl.NumberFormat(activeLocale, {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
 });
 
-const chileanTimeFormatter = new Intl.DateTimeFormat('es-CL', {
-  timeZone: 'America/Santiago',
+let chileanTimeFormatter = new Intl.DateTimeFormat(activeLocale, {
+  timeZone: activeTimeZone,
   hour: '2-digit',
   minute: '2-digit',
   second: '2-digit',
 });
 
-const chileanDateTimeFormatter = new Intl.DateTimeFormat('es-CL', {
-  timeZone: 'America/Santiago',
+let chileanDateTimeFormatter = new Intl.DateTimeFormat(activeLocale, {
+  timeZone: activeTimeZone,
   dateStyle: 'short',
   timeStyle: 'medium',
 });
 
+let chileanCollator = new Intl.Collator(activeLocale, {
+  sensitivity: 'base',
+});
+
+export let SUPPLIER_PRESETS: readonly string[] = [
+  'Coca-Cola',
+  'CCU',
+  'Fruna',
+  'Feria',
+  'Panadería',
+  'Mayorista',
+];
+
+export let PRODUCT_GROUP_PRESETS: readonly string[] = [
+  'Mayonesa',
+  'Ketchup',
+  'Mostaza',
+  'Salsa de tomate',
+  'Bebida',
+  'Jugo',
+  'Fideos',
+  'Arroz',
+  'Aceite',
+  'Leche',
+  'Galletas',
+  'Helado',
+];
+
+export let FORMAT_PRESETS: readonly string[] = [
+  '200 g',
+  '250 g',
+  '400 g',
+  '500 g',
+  '800 g',
+  '1 kg',
+  '350 ml',
+  '500 ml',
+  '1 L',
+  '1,5 L',
+  '2 L',
+  '2,5 L',
+];
+
+export let PACK_SIZE_PRESETS: readonly number[] = [6, 12, 24, 36];
+
+/**
+ * Synchronizes runtime formatting, thresholds, rounding rules, and presets
+ * with the authoritative configuration returned by GET /api/config.
+ */
+export function applyRuntimeFormatConfig(config: StoreConfig): void {
+  LOW_STOCK_UNIT_THRESHOLD = config.thresholds.lowStockUnit;
+  LOW_STOCK_GRAMS_THRESHOLD = config.thresholds.lowStockGrams;
+  minChileanCoinClp = config.rounding.minCoinClp;
+  chileanRoundUpThreshold = config.rounding.roundUpThreshold;
+  gramsPerKilo = config.rounding.gramsPerKilo;
+  SUPPLIER_PRESETS = config.presets.supplierPresets;
+  if (Array.isArray(config.presets.productGroupPresets)) {
+    PRODUCT_GROUP_PRESETS = config.presets.productGroupPresets;
+  }
+  if (Array.isArray(config.presets.formatPresets)) {
+    FORMAT_PRESETS = config.presets.formatPresets;
+  }
+  PACK_SIZE_PRESETS = config.presets.packSizePresets;
+
+  const nextLocale = config.store.locale || 'es-CL';
+  const nextTimeZone = config.store.timeZone || 'America/Santiago';
+  if (nextLocale !== activeLocale || nextTimeZone !== activeTimeZone) {
+    activeLocale = nextLocale;
+    activeTimeZone = nextTimeZone;
+    integerFormatter = new Intl.NumberFormat(activeLocale, {
+      maximumFractionDigits: 0,
+    });
+    kgFormatter = new Intl.NumberFormat(activeLocale, {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 3,
+    });
+    decimalOneFormatter = new Intl.NumberFormat(activeLocale, {
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    });
+    chileanTimeFormatter = new Intl.DateTimeFormat(activeLocale, {
+      timeZone: activeTimeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    chileanDateTimeFormatter = new Intl.DateTimeFormat(activeLocale, {
+      timeZone: activeTimeZone,
+      dateStyle: 'short',
+      timeStyle: 'medium',
+    });
+    chileanCollator = new Intl.Collator(activeLocale, {
+      sensitivity: 'base',
+    });
+  }
+}
+
 export const CATEGORY_LABELS: Record<ProductCategory, string> = {
   abarrotes: 'Abarrotes',
+  bebidas: 'Bebidas',
+  confites: 'Confites y Helados',
   verduras: 'Verduras',
   frutas: 'Frutas',
   pan: 'Pan',
   otros: 'Otros',
 };
+
+export type CategoryFilterOption = ProductCategory | 'all';
+
+export const CATEGORY_FILTER_OPTIONS: ReadonlyArray<{
+  value: CategoryFilterOption;
+  label: string;
+}> = [
+  { value: 'all', label: 'Todos' },
+  { value: 'pan', label: 'Pan' },
+  { value: 'verduras', label: 'Verduras' },
+  { value: 'frutas', label: 'Frutas' },
+  { value: 'bebidas', label: 'Bebidas' },
+  { value: 'confites', label: 'Confites y Helados' },
+  { value: 'abarrotes', label: 'Abarrotes' },
+  { value: 'otros', label: 'Otros' },
+];
+
+export function compareEsCl(a: string, b: string): number {
+  return chileanCollator.compare(a, b);
+}
+
+export function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export function matchesSearchTokens(
+  normalizedHaystack: string,
+  rawQuery: string
+): boolean {
+  const normalizedQuery = normalizeSearchText(rawQuery);
+  if (normalizedQuery === '') {
+    return true;
+  }
+  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  for (const token of tokens) {
+    if (!normalizedHaystack.includes(token)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function buildProductSearchHaystack(product: {
+  name: string;
+  brand?: string | null;
+  productGroup?: string | null;
+  formatLabel?: string | null;
+  supplierName?: string | null;
+  barcode?: string | null;
+}): string {
+  return normalizeSearchText(
+    [
+      product.name,
+      product.brand ?? '',
+      product.productGroup ?? '',
+      product.formatLabel ?? '',
+      product.supplierName ?? '',
+      product.barcode ?? '',
+    ].join(' ')
+  );
+}
+
+export function collectDistinctAttributeValues<T>(
+  items: T[],
+  selector: (item: T) => string | null | undefined
+): string[] {
+  const seen = new Map<string, string>();
+  for (const item of items) {
+    const raw = selector(item)?.trim();
+    if (!raw) {
+      continue;
+    }
+    const key = normalizeSearchText(raw);
+    if (!seen.has(key)) {
+      seen.set(key, raw);
+    }
+  }
+  return Array.from(seen.values()).sort(compareEsCl);
+}
+
+export function composeSuggestedProductName(
+  productGroup: string,
+  brand: string,
+  formatLabel: string
+): string {
+  return [productGroup.trim(), brand.trim(), formatLabel.trim()]
+    .filter((part) => part !== '')
+    .join(' ');
+}
+
+export function normalizeSupplierKey(value: string): string {
+  return normalizeSearchText(value);
+}
+
+export function collectDistinctSuppliers(
+  products: Array<{ supplierName: string | null }>,
+  { includePresets = false } = {}
+): string[] {
+  const seen = new Map<string, string>();
+  const presetKeys = new Set<string>();
+
+  if (includePresets) {
+    for (const preset of SUPPLIER_PRESETS) {
+      const key = normalizeSupplierKey(preset);
+      seen.set(key, preset);
+      presetKeys.add(key);
+    }
+  } else {
+    for (const preset of SUPPLIER_PRESETS) {
+      presetKeys.add(normalizeSupplierKey(preset));
+    }
+  }
+
+  for (const product of products) {
+    const raw = product.supplierName?.trim();
+    if (!raw) {
+      continue;
+    }
+    const key = normalizeSupplierKey(raw);
+    if (!seen.has(key)) {
+      seen.set(key, raw);
+    }
+  }
+
+  const orderedPresets = SUPPLIER_PRESETS.filter((preset) =>
+    seen.has(normalizeSupplierKey(preset))
+  ).map((preset) => seen.get(normalizeSupplierKey(preset)) ?? preset);
+
+  const customSuppliers = Array.from(seen.entries())
+    .filter(([key]) => !presetKeys.has(key))
+    .map(([, label]) => label)
+    .sort(compareEsCl);
+
+  return [...orderedPresets, ...customSuppliers];
+}
+
+export function defaultSourceForSupplier(
+  supplierName: string
+): PurchaseSourceType {
+  const key = normalizeSupplierKey(supplierName);
+  if (key.includes('feria') || key.includes('valledor') || key.includes('vega')) {
+    return 'feria';
+  }
+  if (key.includes('panaderia') || key.includes('pan')) {
+    return 'panaderia';
+  }
+  return 'wholesale';
+}
 
 export const PRICING_MODE_LABELS: Record<PricingMode, string> = {
   unit: 'Unidad',
@@ -126,11 +381,16 @@ export function getStockStatus(
   return 'ok';
 }
 
+export function formatGramsAsKgInput(grams: number): string {
+  const kg = grams / gramsPerKilo;
+  return Number.isInteger(kg) ? String(kg) : String(kg).replace('.', ',');
+}
+
 export function formatWeightSmart(grams: number): string {
   const abs = Math.abs(grams);
   const sign = grams < 0 ? '-' : '';
-  if (abs >= GRAMS_PER_KILO) {
-    return `${sign}${kgFormatter.format(abs / GRAMS_PER_KILO)} kg`;
+  if (abs >= gramsPerKilo) {
+    return `${sign}${kgFormatter.format(abs / gramsPerKilo)} kg`;
   }
   return `${sign}${integerFormatter.format(abs)} g`;
 }
@@ -199,7 +459,7 @@ export function parseWeightInputToGrams(
   if (!Number.isFinite(kgValue)) {
     return null;
   }
-  const grams = Math.round(kgValue * GRAMS_PER_KILO);
+  const grams = Math.round(kgValue * gramsPerKilo);
   if (!Number.isSafeInteger(grams)) {
     return null;
   }
@@ -224,7 +484,7 @@ export function calculateComputedUnitCostClp(
   }
 
   const computed = isWeightedMode(mode)
-    ? Math.round((totalCostClp * GRAMS_PER_KILO) / amount)
+    ? Math.round((totalCostClp * gramsPerKilo) / amount)
     : Math.round(totalCostClp / amount);
 
   return Number.isSafeInteger(computed) ? computed : null;
@@ -245,7 +505,7 @@ export function calculateMermaLossClp(
   }
 
   if (isWeightedMode(mode)) {
-    return Math.round((amount * unitCostClp) / GRAMS_PER_KILO);
+    return Math.round((amount * unitCostClp) / gramsPerKilo);
   }
   return amount * unitCostClp;
 }
@@ -281,6 +541,33 @@ export function formatFiadoBalanceLabel(balanceClp: number): string {
     return `A favor ${formatClp(Math.abs(balanceClp))}`;
   }
   return 'Al día ($0)';
+}
+
+export function renderFiadoSummaryMessage(
+  template: string,
+  params: {
+    customerName: string;
+    storeName: string;
+    balanceClp: number;
+  }
+): string {
+  const balanceLine =
+    params.balanceClp > 0
+      ? `Su saldo pendiente actual es ${formatClp(params.balanceClp)}.`
+      : params.balanceClp < 0
+        ? `Tiene un saldo a favor de ${formatClp(Math.abs(params.balanceClp))}.`
+        : 'Su libreta está al día ($0).';
+
+  const replacements: Record<string, string> = {
+    nombre: params.customerName,
+    almacen: params.storeName,
+    saldo: balanceLine,
+  };
+
+  return template.replace(
+    /\{(nombre|almacen|saldo)\}/g,
+    (_, token: string) => replacements[token] ?? ''
+  );
 }
 
 export function formatDaysAgoLabel(days: number): string {
@@ -351,17 +638,17 @@ export function calculateWeightedTotalClp(
     return 0;
   }
 
-  const rawInt = Math.round((grams * pricePerKgClp) / GRAMS_PER_KILO);
-  const remainder = rawInt % MIN_CHILEAN_COIN_CLP;
+  const rawInt = Math.round((grams * pricePerKgClp) / gramsPerKilo);
+  const remainder = rawInt % minChileanCoinClp;
 
   let rounded = rawInt;
-  if (remainder >= CHILEAN_ROUND_UP_THRESHOLD) {
-    rounded = rawInt + (MIN_CHILEAN_COIN_CLP - remainder);
+  if (remainder >= chileanRoundUpThreshold) {
+    rounded = rawInt + (minChileanCoinClp - remainder);
   } else if (remainder > 0) {
     rounded = rawInt - remainder;
   }
 
-  return Math.max(MIN_CHILEAN_COIN_CLP, rounded);
+  return Math.max(minChileanCoinClp, rounded);
 }
 
 /**
@@ -380,7 +667,7 @@ export function calculateReverseWeightGrams(
     return 0;
   }
 
-  return Math.round((requestedClp * GRAMS_PER_KILO) / pricePerKgClp);
+  return Math.round((requestedClp * gramsPerKilo) / pricePerKgClp);
 }
 
 export function parseDigitsToInt(raw: string): number | null {

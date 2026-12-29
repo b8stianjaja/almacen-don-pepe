@@ -103,6 +103,8 @@ export function useModalDialog({
       if (event.key === 'Tab' && dialogRef.current) {
         const focusables = getFocusableElements(dialogRef.current);
         if (focusables.length === 0) {
+          // Keep focus trapped inside the dialog even when all controls are temporarily disabled (busy).
+          event.preventDefault();
           return;
         }
         const first = focusables[0];

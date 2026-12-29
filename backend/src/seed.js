@@ -1,9 +1,5 @@
+import { config } from './config.js';
 import { hashPin } from './utils/crypto.js';
-
-const DEFAULT_ADMIN_OPERATOR = Object.freeze({
-  name: 'Admin',
-  pin: '0000',
-});
 
 const INITIAL_PRODUCTS = [
   {
@@ -166,6 +162,8 @@ export function seedDefaultOperatorIfEmpty(db) {
       return false;
     }
 
+    const adminName = config.initialAdminName;
+    const adminPin = config.initialAdminPin;
     const now = new Date().toISOString();
     db.prepare(
       `
@@ -176,15 +174,11 @@ export function seedDefaultOperatorIfEmpty(db) {
         created_at
       ) VALUES (?, ?, 1, ?)
       `
-    ).run(
-      DEFAULT_ADMIN_OPERATOR.name,
-      hashPin(DEFAULT_ADMIN_OPERATOR.pin),
-      now
-    );
+    ).run(adminName, hashPin(adminPin), now);
 
     db.exec('COMMIT;');
     console.log(
-      `[db] Seeded default operator "${DEFAULT_ADMIN_OPERATOR.name}" (empty operators table).`
+      `[db] Seeded default operator "${adminName}" (empty operators table).`
     );
     return true;
   } catch (error) {

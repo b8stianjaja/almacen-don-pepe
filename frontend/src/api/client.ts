@@ -1,5 +1,12 @@
 const DEFAULT_TIMEOUT_MS = 8000;
 
+export function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
+}
+
 export class ApiError extends Error {
   readonly status: number | null;
   readonly code: string | null;

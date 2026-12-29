@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { withImmediateTransaction } from '../db.js';
 import { HttpError } from '../utils/http.js';
 import {
@@ -32,6 +33,7 @@ const SALE_SELECT_SQL = `
     op.name AS operator_name,
     COALESCE(fl_direct.customer_id, fl_legacy.customer_id) AS fiado_customer_id,
     fc.name AS fiado_customer_name,
+    sl.checkout_id,
     sl.sold_at
   FROM sales_log sl
   LEFT JOIN operators op ON op.id = sl.operator_id
@@ -138,6 +140,10 @@ function mapSaleRow(row) {
       row.fiado_customer_name === null || row.fiado_customer_name === undefined
         ? null
         : String(row.fiado_customer_name),
+    checkoutId:
+      row.checkout_id === null || row.checkout_id === undefined
+        ? null
+        : String(row.checkout_id),
     soldAt: String(row.sold_at),
   };
 }
@@ -146,9 +152,9 @@ function assertActiveFiadoCustomer(db, customerId) {
   const fiadoCustomerRow = db
     .prepare(
       `
-      SELECT id, name, active
+      SELECT id, name, credit_limit_clp, active
       FROM fiado_customers
-      WHERE id = ?
+      WHERE id = ? AND deleted_at IS NULL
       `
     )
     .get(customerId);
@@ -167,7 +173,12 @@ function assertActiveFiadoCustomer(db, customerId) {
   return fiadoCustomerRow;
 }
 
-function resolveSaleLineItem(db, item, labelPrefix = '') {
+function resolveSaleLineItem(
+  db,
+  item,
+  labelPrefix = '',
+  selectProductStmt = null
+) {
   if (item.isMisc) {
     return {
       isMisc: true,
@@ -185,15 +196,16 @@ function resolveSaleLineItem(db, item, labelPrefix = '') {
     };
   }
 
-  const product = db
-    .prepare(
+  const stmt =
+    selectProductStmt ??
+    db.prepare(
       `
       SELECT id, name, pricing_mode, sale_price_clp, cost_clp, active
       FROM products
-      WHERE id = ?
+      WHERE id = ? AND deleted_at IS NULL
       `
-    )
-    .get(item.productId);
+    );
+  const product = stmt.get(item.productId);
 
   if (!product) {
     throw new HttpError(
@@ -295,6 +307,7 @@ export function recordQuickSale(
     productId,
     paymentMethod,
     customerId,
+    confirmOverLimit = false,
     quantity,
     grams,
     requestedClp,
@@ -303,6 +316,7 @@ export function recordQuickSale(
   }
 ) {
   const soldAt = new Date().toISOString();
+  const checkoutId = randomUUID();
 
   return withImmediateTransaction(db, () => {
     const operator = assertActiveOperator(db, operatorId);
@@ -321,6 +335,45 @@ export function recordQuickSale(
       miscDescription,
     });
 
+    if (
+      paymentMethod === 'fiado' &&
+      fiadoCustomerRow &&
+      fiadoCustomerRow.credit_limit_clp !== null &&
+      !confirmOverLimit
+    ) {
+      const creditLimitClp = Number(fiadoCustomerRow.credit_limit_clp);
+      const balanceRow = db
+        .prepare(
+          'SELECT COALESCE(SUM(amount_clp), 0) AS balance FROM fiado_ledger WHERE customer_id = ?'
+        )
+        .get(Number(fiadoCustomerRow.id));
+      const currentBalanceClp = Number(balanceRow?.balance ?? 0);
+      const projectedBalanceClp = currentBalanceClp + resolved.totalClp;
+
+      if (projectedBalanceClp > creditLimitClp) {
+        const customerName = String(fiadoCustomerRow.name);
+        throw new HttpError(
+          409,
+          `${customerName} superaría su tope referencial de ${formatClpInline(
+            creditLimitClp
+          )} (nuevo saldo: ${formatClpInline(
+            projectedBalanceClp
+          )}). Confirme para autorizar este fiado.`,
+          {
+            code: 'OVER_CREDIT_LIMIT',
+            details: {
+              customerId: Number(fiadoCustomerRow.id),
+              customerName,
+              currentBalanceClp,
+              creditLimitClp,
+              cartTotalClp: resolved.totalClp,
+              projectedBalanceClp,
+            },
+          }
+        );
+      }
+    }
+
     const insertResult = db
       .prepare(
         `
@@ -337,8 +390,9 @@ export function recordQuickSale(
           payment_method,
           operator_id,
           fiado_ledger_id,
+          checkout_id,
           sold_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
         `
       )
       .run(
@@ -353,6 +407,7 @@ export function recordQuickSale(
         resolved.totalCostClp,
         paymentMethod,
         operator.id,
+        checkoutId,
         soldAt
       );
 
@@ -360,17 +415,16 @@ export function recordQuickSale(
 
     let productStockAmount;
     if (!resolved.isMisc && resolved.saleProductId !== null) {
-      db.prepare(
-        `
-        UPDATE products
-        SET stock_amount = stock_amount - ?
-        WHERE id = ?
-        `
-      ).run(resolved.stockDecrement, resolved.saleProductId);
-
       const updatedStockRow = db
-        .prepare('SELECT stock_amount FROM products WHERE id = ?')
-        .get(resolved.saleProductId);
+        .prepare(
+          `
+          UPDATE products
+          SET stock_amount = stock_amount - ?
+          WHERE id = ?
+          RETURNING stock_amount
+          `
+        )
+        .get(resolved.stockDecrement, resolved.saleProductId);
       productStockAmount = Number(updatedStockRow?.stock_amount ?? 0);
     }
 
@@ -454,6 +508,7 @@ export function recordCartCheckout(
   { operatorId, paymentMethod, customerId, confirmOverLimit = false, items }
 ) {
   const soldAt = new Date().toISOString();
+  const checkoutId = randomUUID();
 
   return withImmediateTransaction(db, () => {
     const operator = assertActiveOperator(db, operatorId);
@@ -462,11 +517,20 @@ export function recordCartCheckout(
         ? assertActiveFiadoCustomer(db, customerId)
         : null;
 
+    const selectProductStmt = db.prepare(
+      `
+      SELECT id, name, pricing_mode, sale_price_clp, cost_clp, active
+      FROM products
+      WHERE id = ? AND deleted_at IS NULL
+      `
+    );
+
     const resolvedItems = items.map((item, index) =>
       resolveSaleLineItem(
         db,
         item,
-        items.length > 1 ? `Ítem #${index + 1}: ` : ''
+        items.length > 1 ? `Ítem #${index + 1}: ` : '',
+        selectProductStmt
       )
     );
 
@@ -482,38 +546,42 @@ export function recordCartCheckout(
       );
     }
 
-    if (paymentMethod === 'fiado' && fiadoCustomerRow) {
-      const currentCustomer = getFiadoCustomerById(
-        db,
-        Number(fiadoCustomerRow.id)
-      );
-      if (currentCustomer && currentCustomer.creditLimitClp !== null) {
-        const projectedBalanceClp =
-          currentCustomer.currentBalanceClp + cartTotalClp;
-        if (
-          projectedBalanceClp > currentCustomer.creditLimitClp &&
-          !confirmOverLimit
-        ) {
-          throw new HttpError(
-            409,
-            `${currentCustomer.name} superaría su tope referencial de ${formatClpInline(
-              currentCustomer.creditLimitClp
-            )} (nuevo saldo: ${formatClpInline(
-              projectedBalanceClp
-            )}). Confirme para autorizar este fiado.`,
-            {
-              code: 'OVER_CREDIT_LIMIT',
-              details: {
-                customerId: currentCustomer.id,
-                customerName: currentCustomer.name,
-                currentBalanceClp: currentCustomer.currentBalanceClp,
-                creditLimitClp: currentCustomer.creditLimitClp,
-                cartTotalClp,
-                projectedBalanceClp,
-              },
-            }
-          );
-        }
+    if (
+      paymentMethod === 'fiado' &&
+      fiadoCustomerRow &&
+      fiadoCustomerRow.credit_limit_clp !== null &&
+      !confirmOverLimit
+    ) {
+      const creditLimitClp = Number(fiadoCustomerRow.credit_limit_clp);
+      const balanceRow = db
+        .prepare(
+          'SELECT COALESCE(SUM(amount_clp), 0) AS balance FROM fiado_ledger WHERE customer_id = ?'
+        )
+        .get(Number(fiadoCustomerRow.id));
+      const currentBalanceClp = Number(balanceRow?.balance ?? 0);
+      const projectedBalanceClp = currentBalanceClp + cartTotalClp;
+
+      if (projectedBalanceClp > creditLimitClp) {
+        const customerName = String(fiadoCustomerRow.name);
+        throw new HttpError(
+          409,
+          `${customerName} superaría su tope referencial de ${formatClpInline(
+            creditLimitClp
+          )} (nuevo saldo: ${formatClpInline(
+            projectedBalanceClp
+          )}). Confirme para autorizar este fiado.`,
+          {
+            code: 'OVER_CREDIT_LIMIT',
+            details: {
+              customerId: Number(fiadoCustomerRow.id),
+              customerName,
+              currentBalanceClp,
+              creditLimitClp,
+              cartTotalClp,
+              projectedBalanceClp,
+            },
+          }
+        );
       }
     }
 
@@ -532,8 +600,9 @@ export function recordCartCheckout(
         payment_method,
         operator_id,
         fiado_ledger_id,
+        checkout_id,
         sold_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `
     );
 
@@ -589,6 +658,7 @@ export function recordCartCheckout(
         paymentMethod,
         operator.id,
         fiadoLedgerId,
+        checkoutId,
         soldAt
       );
       insertedSaleIds.push(Number(insertResult.lastInsertRowid));
@@ -631,17 +701,16 @@ export function recordCartCheckout(
       }
     }
 
-    const updateStockStmt = db.prepare(
-      'UPDATE products SET stock_amount = stock_amount - ? WHERE id = ?'
-    );
-    const selectStockStmt = db.prepare(
-      'SELECT stock_amount FROM products WHERE id = ?'
+    const updateStockReturningStmt = db.prepare(
+      'UPDATE products SET stock_amount = stock_amount - ? WHERE id = ? RETURNING stock_amount'
     );
 
     const updatedProductStocks = [];
     for (const [targetProductId, totalDecrement] of stockDecrementsByProduct) {
-      updateStockStmt.run(totalDecrement, targetProductId);
-      const stockRow = selectStockStmt.get(targetProductId);
+      const stockRow = updateStockReturningStmt.get(
+        totalDecrement,
+        targetProductId
+      );
       updatedProductStocks.push({
         productId: targetProductId,
         stockAmount: Number(stockRow?.stock_amount ?? 0),
@@ -677,12 +746,35 @@ export function recordCartCheckout(
       };
     }
 
-    const selectInsertedSaleStmt = db.prepare(
-      `${SALE_SELECT_SQL} WHERE sl.id = ?`
-    );
-    const sales = insertedSaleIds.map((saleId) =>
-      mapSaleRow(selectInsertedSaleStmt.get(saleId))
-    );
+    const fiadoCustomerId =
+      paymentMethod === 'fiado' && fiadoCustomerRow
+        ? Number(fiadoCustomerRow.id)
+        : null;
+    const fiadoCustomerName =
+      paymentMethod === 'fiado' && fiadoCustomerRow
+        ? String(fiadoCustomerRow.name)
+        : null;
+
+    const sales = resolvedItems.map((resolved, index) => ({
+      id: insertedSaleIds[index],
+      productId: resolved.saleProductId,
+      isMisc: resolved.isMisc,
+      productName: resolved.saleProductName,
+      pricingMode: resolved.pricingMode,
+      unitSalePriceClp: resolved.unitSalePriceClp,
+      unitCostClp: resolved.unitCostClp,
+      quantity: resolved.finalQuantity,
+      grams: resolved.finalGrams,
+      totalClp: resolved.totalClp,
+      totalCostClp: resolved.totalCostClp,
+      paymentMethod,
+      operatorId: operator.id,
+      operatorName: operator.name,
+      fiadoCustomerId,
+      fiadoCustomerName,
+      checkoutId,
+      soldAt,
+    }));
 
     return {
       sales,
@@ -714,6 +806,10 @@ export function getRecentSalesSummary(
       `
       SELECT
         COUNT(*) AS sales_count,
+        COUNT(DISTINCT COALESCE(
+          checkout_id,
+          sold_at || '|' || COALESCE(operator_id, 0) || '|' || payment_method || '|' || COALESCE(fiado_ledger_id, 0)
+        )) AS checkout_count,
         COALESCE(SUM(total_clp), 0) AS total_clp,
         COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN total_clp ELSE 0 END), 0) AS cash_total_clp,
         COALESCE(SUM(CASE WHEN payment_method = 'fiado' THEN total_clp ELSE 0 END), 0) AS fiado_total_clp
@@ -739,6 +835,7 @@ export function getRecentSalesSummary(
     timeZone: bounds.timeZone,
     today: {
       salesCount: Number(summaryRow?.sales_count ?? 0),
+      checkoutCount: Number(summaryRow?.checkout_count ?? 0),
       totalClp: Number(summaryRow?.total_clp ?? 0),
       cashTotalClp: Number(summaryRow?.cash_total_clp ?? 0),
       fiadoTotalClp: Number(summaryRow?.fiado_total_clp ?? 0),

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useAppConfig } from '../context/AppConfigContext';
 import type {
   PricingMode,
   Product,
@@ -7,22 +8,46 @@ import type {
 } from '../types/domain';
 import {
   CATEGORY_LABELS,
+  composeSuggestedProductName,
+  FORMAT_PRESETS,
   formatClp,
   formatGrams,
+  formatGramsAsKgInput,
   formatPriceWithUnit,
   formatStockAmount,
-  getDefaultMinStockAmount,
   isWeightedMode,
+  normalizeSearchText,
+  normalizeSupplierKey,
+  PACK_SIZE_PRESETS,
   parseDigitsToInt,
   parseWeightInputToGrams,
   PRICING_MODE_LABELS,
+  PRODUCT_GROUP_PRESETS,
+  SUPPLIER_PRESETS,
 } from '../utils/format';
+import { prepareProductImageDataUrl } from '../utils/imageUpload';
 import { useModalDialog } from '../utils/useModalDialog';
+import { CameraIcon, TrashIcon } from './Icons';
+import { ProductImageFrame } from './ProductImageFrame';
+
+export type ProductImageChange =
+  | { kind: 'none' }
+  | { kind: 'upload'; dataUrl: string }
+  | { kind: 'remove' };
 
 interface ProductFormModalProps {
   open: boolean;
   editingProduct: Product | null;
-  onSave: (payload: ProductPayload, editingId: number | null) => Promise<void>;
+  variantSourceProduct?: Product | null;
+  hasActiveOperator: boolean;
+  supplierSuggestions?: string[];
+  brandSuggestions?: string[];
+  groupSuggestions?: string[];
+  onSave: (
+    payload: ProductPayload,
+    editingId: number | null,
+    imageChange: ProductImageChange
+  ) => Promise<void>;
   onClose: () => void;
 }
 
@@ -30,6 +55,8 @@ type WeightInputUnit = 'kg' | 'g';
 
 const CATEGORIES: ProductCategory[] = [
   'abarrotes',
+  'bebidas',
+  'confites',
   'verduras',
   'frutas',
   'pan',
@@ -43,10 +70,9 @@ function formatInitialMinStockWeight(grams: number): {
   value: string;
 } {
   if (grams >= 1000) {
-    const kg = grams / 1000;
     return {
       unit: 'kg',
-      value: Number.isInteger(kg) ? String(kg) : String(kg).replace('.', ','),
+      value: formatGramsAsKgInput(grams),
     };
   }
   return { unit: 'g', value: String(grams) };
@@ -55,37 +81,77 @@ function formatInitialMinStockWeight(grams: number): {
 export function ProductFormModal({
   open,
   editingProduct,
+  variantSourceProduct = null,
+  hasActiveOperator,
+  supplierSuggestions = [],
+  brandSuggestions = [],
+  groupSuggestions = [],
   onSave,
   onClose,
 }: ProductFormModalProps) {
+  const { config: storeConfig } = useAppConfig();
   const [name, setName] = useState('');
+  const [nameManuallyEdited, setNameManuallyEdited] = useState(false);
   const [barcode, setBarcode] = useState('');
   const [category, setCategory] = useState<ProductCategory>('abarrotes');
   const [pricingMode, setPricingMode] = useState<PricingMode>('unit');
+  const [productGroup, setProductGroup] = useState('');
+  const [brand, setBrand] = useState('');
+  const [formatLabel, setFormatLabel] = useState('');
   const [salePriceInput, setSalePriceInput] = useState('');
   const [costInput, setCostInput] = useState('0');
   const [minStockInput, setMinStockInput] = useState('');
   const [minStockWeightUnit, setMinStockWeightUnit] =
     useState<WeightInputUnit>('kg');
+  const [supplierName, setSupplierName] = useState('');
+  const [defaultPackSizeInput, setDefaultPackSizeInput] = useState('');
   const [quickAccess, setQuickAccess] = useState(false);
   const [active, setActive] = useState(true);
+  const [imageChange, setImageChange] = useState<ProductImageChange>({
+    kind: 'none',
+  });
+  const [isProcessingImage, setIsProcessingImage] = useState(false);
+  const [isDragActive, setIsDragActive] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   const submittingRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const barcodeInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [barcodeScannedHint, setBarcodeScannedHint] = useState(false);
+  const wasOpenRef = useRef(false);
+  const prevTargetKeyRef = useRef<string | null>(null);
 
+  // Reset form ONLY when modal opens (false -> true) or switches target product/variant,
+  // so background refreshes never wipe typed fields.
   useEffect(() => {
-    if (!open) {
+    const currentTargetKey = editingProduct
+      ? `edit:${editingProduct.id}`
+      : variantSourceProduct
+        ? `variant:${variantSourceProduct.id}`
+        : 'new';
+    const justOpened = open && !wasOpenRef.current;
+    const switchedTarget =
+      open && wasOpenRef.current && prevTargetKeyRef.current !== currentTargetKey;
+
+    wasOpenRef.current = open;
+    prevTargetKeyRef.current = currentTargetKey;
+
+    if (!justOpened && !switchedTarget) {
       return;
     }
 
     if (editingProduct) {
       setName(editingProduct.name);
+      setNameManuallyEdited(true);
       setBarcode(editingProduct.barcode ?? '');
       setCategory(editingProduct.category);
       setPricingMode(editingProduct.pricingMode);
+      setProductGroup(editingProduct.productGroup ?? '');
+      setBrand(editingProduct.brand ?? '');
+      setFormatLabel(editingProduct.formatLabel ?? '');
       setSalePriceInput(String(editingProduct.salePriceClp));
       setCostInput(String(editingProduct.costClp));
       if (editingProduct.minStockAmount !== null) {
@@ -103,25 +169,78 @@ export function ProductFormModal({
         setMinStockWeightUnit('kg');
         setMinStockInput('');
       }
+      setSupplierName(editingProduct.supplierName ?? '');
+      setDefaultPackSizeInput(
+        editingProduct.defaultPackSize !== null
+          ? String(editingProduct.defaultPackSize)
+          : ''
+      );
       setQuickAccess(editingProduct.quickAccess);
       setActive(editingProduct.active);
+    } else if (variantSourceProduct) {
+      const nextGroup = variantSourceProduct.productGroup ?? '';
+      const nextBrand = variantSourceProduct.brand ?? '';
+      const suggested = composeSuggestedProductName(nextGroup, nextBrand, '');
+      setName(suggested !== '' ? suggested : variantSourceProduct.name);
+      setNameManuallyEdited(suggested === '');
+      setBarcode('');
+      setCategory(variantSourceProduct.category);
+      setPricingMode(variantSourceProduct.pricingMode);
+      setProductGroup(nextGroup);
+      setBrand(nextBrand);
+      setFormatLabel('');
+      setSalePriceInput('');
+      setCostInput('0');
+      if (variantSourceProduct.minStockAmount !== null) {
+        if (isWeightedMode(variantSourceProduct.pricingMode)) {
+          const formatted = formatInitialMinStockWeight(
+            variantSourceProduct.minStockAmount
+          );
+          setMinStockWeightUnit(formatted.unit);
+          setMinStockInput(formatted.value);
+        } else {
+          setMinStockWeightUnit('kg');
+          setMinStockInput(String(variantSourceProduct.minStockAmount));
+        }
+      } else {
+        setMinStockWeightUnit('kg');
+        setMinStockInput('');
+      }
+      setSupplierName(variantSourceProduct.supplierName ?? '');
+      setDefaultPackSizeInput(
+        variantSourceProduct.defaultPackSize !== null
+          ? String(variantSourceProduct.defaultPackSize)
+          : ''
+      );
+      setQuickAccess(false);
+      setActive(true);
     } else {
       setName('');
+      setNameManuallyEdited(false);
       setBarcode('');
       setCategory('abarrotes');
       setPricingMode('unit');
+      setProductGroup('');
+      setBrand('');
+      setFormatLabel('');
       setSalePriceInput('');
       setCostInput('0');
       setMinStockInput('');
       setMinStockWeightUnit('kg');
+      setSupplierName('');
+      setDefaultPackSizeInput('');
       setQuickAccess(false);
       setActive(true);
     }
 
+    setImageChange({ kind: 'none' });
+    setBarcodeScannedHint(false);
+    setIsProcessingImage(false);
+    setIsDragActive(false);
     setErrorMessage(null);
     setIsSaving(false);
     submittingRef.current = false;
-  }, [open, editingProduct]);
+  }, [open, editingProduct, variantSourceProduct]);
 
   useModalDialog({
     open,
@@ -149,8 +268,96 @@ export function ProductFormModal({
           ? parseDigitsToInt(trimmedMinStock)
           : null;
 
+  const trimmedPackSize = defaultPackSizeInput.trim();
+  const parsedPackSize =
+    weighted || trimmedPackSize === ''
+      ? null
+      : /^\d+$/.test(trimmedPackSize)
+        ? parseDigitsToInt(trimmedPackSize)
+        : null;
+
+  const supplierChips = (() => {
+    const seen = new Map<string, string>();
+    for (const preset of SUPPLIER_PRESETS) {
+      seen.set(normalizeSupplierKey(preset), preset);
+    }
+    for (const custom of supplierSuggestions) {
+      const trimmed = custom.trim();
+      if (trimmed) {
+        const key = normalizeSupplierKey(trimmed);
+        if (!seen.has(key)) {
+          seen.set(key, trimmed);
+        }
+      }
+    }
+    return Array.from(seen.values());
+  })();
+
+  const groupOptionValues = (() => {
+    const seen = new Map<string, string>();
+    for (const custom of groupSuggestions) {
+      const trimmed = custom.trim();
+      if (trimmed) {
+        const key = normalizeSearchText(trimmed);
+        if (!seen.has(key)) {
+          seen.set(key, trimmed);
+        }
+      }
+    }
+    for (const preset of PRODUCT_GROUP_PRESETS) {
+      const key = normalizeSearchText(preset);
+      if (!seen.has(key)) {
+        seen.set(key, preset);
+      }
+    }
+    return Array.from(seen.values());
+  })();
+
+  const brandOptionValues = (() => {
+    const seen = new Map<string, string>();
+    for (const custom of brandSuggestions) {
+      const trimmed = custom.trim();
+      if (trimmed) {
+        const key = normalizeSearchText(trimmed);
+        if (!seen.has(key)) {
+          seen.set(key, trimmed);
+        }
+      }
+    }
+    return Array.from(seen.values());
+  })();
+
+  const normalizedCurrentSupplier = normalizeSupplierKey(supplierName);
+  const normalizedCurrentFormat = normalizeSearchText(formatLabel);
+  const suggestedComposedName = composeSuggestedProductName(
+    productGroup,
+    brand,
+    formatLabel
+  );
+
+  const syncNameFromAttributes = (
+    nextGroup: string,
+    nextBrand: string,
+    nextFormat: string
+  ) => {
+    if (!editingProduct && !nameManuallyEdited) {
+      const composed = composeSuggestedProductName(
+        nextGroup,
+        nextBrand,
+        nextFormat
+      );
+      if (composed !== '') {
+        setName(composed);
+      }
+    }
+  };
+
+  const defaultMinStockAmount = weighted
+    ? storeConfig.thresholds.lowStockGrams
+    : storeConfig.thresholds.lowStockUnit;
+
   const defaultMinStockLabel = formatStockAmount(
-    getDefaultMinStockAmount(pricingMode),
+    defaultMinStockAmount,
     pricingMode
   );
 
@@ -176,6 +383,9 @@ export function ProductFormModal({
     if (isWeightedMode(nextMode) !== weighted) {
       setMinStockInput('');
       setMinStockWeightUnit('kg');
+      if (isWeightedMode(nextMode)) {
+        setDefaultPackSizeInput('');
+      }
     }
     setPricingMode(nextMode);
   };
@@ -192,19 +402,49 @@ export function ProductFormModal({
       return;
     }
 
-    if (parsedSalePrice === null || parsedSalePrice <= 0) {
-      setErrorMessage('Ingrese un precio de venta entero mayor a $0.');
+    if (
+      parsedSalePrice === null ||
+      parsedSalePrice <= 0 ||
+      parsedSalePrice > storeConfig.limits.maxClpAmount
+    ) {
+      setErrorMessage(
+        `Ingrese un precio de venta entero entre $1 y ${formatClp(storeConfig.limits.maxClpAmount)}.`
+      );
+      return;
+    }
+
+    if (parsedCost < 0 || parsedCost > storeConfig.limits.maxClpAmount) {
+      setErrorMessage(
+        `El costo debe estar entre $0 y ${formatClp(storeConfig.limits.maxClpAmount)}.`
+      );
+      return;
+    }
+
+    const maxMinStock = weighted
+      ? storeConfig.limits.maxBulkGrams
+      : storeConfig.limits.maxBulkQuantity;
+
+    if (
+      trimmedMinStock !== '' &&
+      (parsedMinStock === null ||
+        parsedMinStock <= 0 ||
+        parsedMinStock > maxMinStock)
+    ) {
+      setErrorMessage(
+        weighted
+          ? `Ingrese un stock mínimo válido entre 1 g y ${formatGrams(maxMinStock)}, o déjelo vacío.`
+          : `Ingrese un stock mínimo entero entre 1 y ${maxMinStock.toLocaleString('es-CL')}, o déjelo vacío.`
+      );
       return;
     }
 
     if (
-      trimmedMinStock !== '' &&
-      (parsedMinStock === null || parsedMinStock <= 0)
+      !weighted &&
+      trimmedPackSize !== '' &&
+      (parsedPackSize === null || parsedPackSize <= 0 || parsedPackSize > 10000)
     ) {
       setErrorMessage(
-        weighted
-          ? 'Ingrese un stock mínimo válido mayor a 0 (ej: 3 kg o 500 g), o déjelo vacío para usar el valor por defecto.'
-          : 'Ingrese un stock mínimo entero mayor a 0, o déjelo vacío para usar el valor por defecto.'
+        'Las unidades por pack deben ser un número entero entre 1 y 10.000, o déjelo vacío.'
       );
       return;
     }
@@ -214,6 +454,11 @@ export function ProductFormModal({
       setErrorMessage('El código de barras no debe contener espacios.');
       return;
     }
+
+    const trimmedSupplier = supplierName.trim();
+    const trimmedBrand = brand.trim();
+    const trimmedFormat = formatLabel.trim();
+    const trimmedGroup = productGroup.trim();
 
     submittingRef.current = true;
     setIsSaving(true);
@@ -229,10 +474,16 @@ export function ProductFormModal({
           salePriceClp: parsedSalePrice,
           costClp: parsedCost,
           minStockAmount: parsedMinStock,
+          supplierName: trimmedSupplier === '' ? null : trimmedSupplier,
+          brand: trimmedBrand === '' ? null : trimmedBrand,
+          formatLabel: trimmedFormat === '' ? null : trimmedFormat,
+          productGroup: trimmedGroup === '' ? null : trimmedGroup,
+          defaultPackSize: weighted ? null : parsedPackSize,
           quickAccess,
           active,
         },
-        editingProduct?.id ?? null
+        editingProduct?.id ?? null,
+        imageChange
       );
       onClose();
     } catch (error) {
@@ -244,6 +495,36 @@ export function ProductFormModal({
     } finally {
       submittingRef.current = false;
       setIsSaving(false);
+    }
+  };
+
+  const previewImageUrl =
+    imageChange.kind === 'upload'
+      ? imageChange.dataUrl
+      : imageChange.kind === 'remove'
+        ? null
+        : (editingProduct?.imageUrl ?? null);
+
+  const handleImageFileSelected = async (file: File | null) => {
+    if (!file || isSaving || isProcessingImage) {
+      return;
+    }
+    setErrorMessage(null);
+    setIsProcessingImage(true);
+    try {
+      const preparedDataUrl = await prepareProductImageDataUrl(file);
+      setImageChange({ kind: 'upload', dataUrl: preparedDataUrl });
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo procesar la foto seleccionada.'
+      );
+    } finally {
+      setIsProcessingImage(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
     }
   };
 
@@ -266,9 +547,21 @@ export function ProductFormModal({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="modal-header">
-          <h2 id="product-modal-title" className="modal-title">
-            {editingProduct ? 'Editar producto' : 'Nuevo producto'}
-          </h2>
+          <div>
+            <h2 id="product-modal-title" className="modal-title">
+              {editingProduct
+                ? 'Editar producto'
+                : variantSourceProduct
+                  ? 'Nueva presentación / variante'
+                  : 'Nuevo producto'}
+            </h2>
+            {!editingProduct && variantSourceProduct && (
+              <p className="panel-subtitle">
+                Basado en <strong>{variantSourceProduct.name}</strong> · Ajuste
+                tamaño, marca, código de barras y precios.
+              </p>
+            )}
+          </div>
           <button
             type="button"
             className="btn btn--ghost btn--sm"
@@ -286,22 +579,240 @@ export function ProductFormModal({
             </div>
           )}
 
+          {/* Generous Visual Product Photo Placeholder & Dropzone */}
           <div className="field">
-            <label htmlFor="product-name" className="field-label">
-              Nombre del producto
-            </label>
+            <div className="field-label-row">
+              <span className="field-label">Foto del producto (opcional)</span>
+              {previewImageUrl && (
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => setImageChange({ kind: 'remove' })}
+                  disabled={isSaving || isProcessingImage}
+                >
+                  <TrashIcon size={14} />
+                  <span>Quitar foto</span>
+                </button>
+              )}
+            </div>
+
+            <div
+              className={`photo-dropzone ${
+                isDragActive ? 'photo-dropzone--drag' : ''
+              }`}
+              onDragOver={(event) => {
+                event.preventDefault();
+                if (!isSaving && !isProcessingImage) {
+                  setIsDragActive(true);
+                }
+              }}
+              onDragLeave={() => setIsDragActive(false)}
+              onDrop={(event) => {
+                event.preventDefault();
+                setIsDragActive(false);
+                const droppedFile = event.dataTransfer.files?.[0] ?? null;
+                void handleImageFileSelected(droppedFile);
+              }}
+            >
+              <button
+                type="button"
+                className="photo-dropzone-trigger"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isSaving || isProcessingImage}
+              >
+                <ProductImageFrame
+                  imageUrl={previewImageUrl}
+                  category={category}
+                  productName={name.trim() || 'Vista previa del producto'}
+                  size="dropzone"
+                  showPlaceholderPrompt
+                  promptLabel={
+                    isProcessingImage
+                      ? 'Optimizando foto…'
+                      : 'Haz clic o arrastra una foto aquí'
+                  }
+                />
+                {previewImageUrl && (
+                  <span className="photo-dropzone-overlay">
+                    <CameraIcon size={16} />
+                    <span>
+                      {isProcessingImage ? 'Optimizando…' : 'Cambiar foto'}
+                    </span>
+                  </span>
+                )}
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                aria-label="Seleccionar foto del producto"
+                onChange={(event) => {
+                  const chosen = event.target.files?.[0] ?? null;
+                  void handleImageFileSelected(chosen);
+                }}
+              />
+            </div>
+            <span className="field-hint">
+              Se guarda 100% local en tu equipo (JPG, PNG o WebP, optimizada automáticamente).
+              {imageChange.kind !== 'none' && !hasActiveOperator
+                ? ' Requiere PIN de operador activo para guardar el cambio de foto.'
+                : ''}
+            </span>
+          </div>
+
+          <div className="field">
+            <div className="field-label-row">
+              <label htmlFor="product-name" className="field-label">
+                Nombre visible del producto
+              </label>
+              {suggestedComposedName !== '' &&
+                suggestedComposedName !== name.trim() && (
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    onClick={() => {
+                      setName(suggestedComposedName);
+                      setNameManuallyEdited(false);
+                    }}
+                    disabled={isSaving}
+                  >
+                    Armar: "{suggestedComposedName}"
+                  </button>
+                )}
+            </div>
             <input
               ref={nameInputRef}
               id="product-name"
               type="text"
               className="input"
               value={name}
-              onChange={(event) => setName(event.target.value)}
-              placeholder="Ej: Pan marraqueta, Limones, Arroz 1 kg"
+              onChange={(event) => {
+                const nextVal = event.target.value;
+                setName(nextVal);
+                setNameManuallyEdited(nextVal.trim() !== '');
+              }}
+              placeholder="Ej: Mayonesa Hellmann's Clásica 400 g, Pan marraqueta, Limones"
               maxLength={120}
               required
               disabled={isSaving}
             />
+          </div>
+
+          <div className="product-attributes-box">
+            <div className="product-attributes-header">
+              <span className="field-label">
+                Detalle de presentación (opcional)
+              </span>
+              <span className="field-hint">
+                Ideal para diferenciar marcas y tamaños (ej: Mayonesa Hellmann's
+                400 g vs. JB 500 g).
+              </span>
+            </div>
+
+            <div className="form-grid-2">
+              <div className="field">
+                <label htmlFor="product-group" className="field-label">
+                  Tipo / familia
+                </label>
+                <input
+                  id="product-group"
+                  type="text"
+                  list="product-group-suggestions"
+                  className="input"
+                  value={productGroup}
+                  onChange={(event) => {
+                    const nextVal = event.target.value;
+                    setProductGroup(nextVal);
+                    syncNameFromAttributes(nextVal, brand, formatLabel);
+                  }}
+                  placeholder="Ej: Mayonesa, Ketchup, Bebida"
+                  maxLength={60}
+                  disabled={isSaving}
+                />
+                <datalist id="product-group-suggestions">
+                  {groupOptionValues.map((opt) => (
+                    <option key={opt} value={opt} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="field">
+                <label htmlFor="product-brand" className="field-label">
+                  Marca
+                </label>
+                <input
+                  id="product-brand"
+                  type="text"
+                  list="product-brand-suggestions"
+                  className="input"
+                  value={brand}
+                  onChange={(event) => {
+                    const nextVal = event.target.value;
+                    setBrand(nextVal);
+                    syncNameFromAttributes(productGroup, nextVal, formatLabel);
+                  }}
+                  placeholder="Ej: Hellmann's, JB, Heinz, Colún"
+                  maxLength={80}
+                  disabled={isSaving}
+                />
+                <datalist id="product-brand-suggestions">
+                  {brandOptionValues.map((opt) => (
+                    <option key={opt} value={opt} />
+                  ))}
+                </datalist>
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="product-format" className="field-label">
+                Tamaño / formato
+              </label>
+              <input
+                id="product-format"
+                type="text"
+                className="input"
+                value={formatLabel}
+                onChange={(event) => {
+                  const nextVal = event.target.value;
+                  setFormatLabel(nextVal);
+                  syncNameFromAttributes(productGroup, brand, nextVal);
+                }}
+                placeholder={
+                  weighted
+                    ? 'Opcional (ej: Malla, Bolsa)'
+                    : 'Ej: 200 g, 400 g, 800 g, 1,5 L'
+                }
+                maxLength={40}
+                disabled={isSaving}
+              />
+              {!weighted && (
+                <div className="preset-row" aria-label="Tamaños frecuentes">
+                  {FORMAT_PRESETS.map((size) => {
+                    const isSelected =
+                      normalizedCurrentFormat !== '' &&
+                      normalizeSearchText(size) === normalizedCurrentFormat;
+                    return (
+                      <button
+                        key={size}
+                        type="button"
+                        className={`chip-btn chip-btn--sm ${
+                          isSelected ? 'chip-btn--active' : ''
+                        }`}
+                        onClick={() => {
+                          const nextFormat = isSelected ? '' : size;
+                          setFormatLabel(nextFormat);
+                          syncNameFromAttributes(productGroup, brand, nextFormat);
+                        }}
+                        disabled={isSaving}
+                      >
+                        {size}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="form-grid-2">
@@ -349,6 +860,16 @@ export function ProductFormModal({
                   </option>
                 ))}
               </select>
+              {editingProduct && editingProduct.stockAmount !== 0 && (
+                <span className="field-hint">
+                  Stock actual:{' '}
+                  {formatStockAmount(
+                    editingProduct.stockAmount,
+                    editingProduct.pricingMode
+                  )}
+                  . Cambiar entre unidad y peso requiere stock en 0.
+                </span>
+              )}
             </div>
           </div>
 
@@ -410,8 +931,13 @@ export function ProductFormModal({
                   ) : (
                     <>
                       Margen estimado:{' '}
-                      <strong className="text-success-strong">
-                        {formatClp(parsedSalePrice - parsedCost)}
+                      <strong className="text-success-strong tabular-nums">
+                        +{formatClp(parsedSalePrice - parsedCost)} (
+                        {Math.round(
+                          ((parsedSalePrice - parsedCost) / parsedSalePrice) *
+                            100
+                        )}
+                        %)
                       </strong>
                     </>
                   )
@@ -443,12 +969,7 @@ export function ProductFormModal({
                     onClick={() => {
                       if (minStockWeightUnit !== 'kg') {
                         if (parsedMinStock !== null) {
-                          const kg = parsedMinStock / 1000;
-                          setMinStockInput(
-                            Number.isInteger(kg)
-                              ? String(kg)
-                              : String(kg).replace('.', ',')
-                          );
+                          setMinStockInput(formatGramsAsKgInput(parsedMinStock));
                         }
                         setMinStockWeightUnit('kg');
                       }
@@ -498,9 +1019,9 @@ export function ProductFormModal({
               placeholder={
                 weighted
                   ? minStockWeightUnit === 'kg'
-                    ? 'Vacío = 2 kg por defecto'
-                    : 'Vacío = 2000 g por defecto'
-                  : 'Vacío = 5 por defecto'
+                    ? `Vacío = ${formatGramsAsKgInput(storeConfig.thresholds.lowStockGrams)} kg por defecto`
+                    : `Vacío = ${storeConfig.thresholds.lowStockGrams} g por defecto`
+                  : `Vacío = ${storeConfig.thresholds.lowStockUnit} por defecto`
               }
               disabled={isSaving}
             />
@@ -514,25 +1035,141 @@ export function ProductFormModal({
           </div>
 
           <div className="field">
-            <label htmlFor="product-barcode" className="field-label">
-              Código de barras (opcional)
+            <label htmlFor="product-supplier" className="field-label">
+              Proveedor / distribuidora (opcional)
             </label>
             <input
+              id="product-supplier"
+              type="text"
+              className="input"
+              value={supplierName}
+              onChange={(event) => setSupplierName(event.target.value)}
+              placeholder="Ej: Coca-Cola, CCU, Fruna, Feria, Mayorista"
+              maxLength={120}
+              disabled={isSaving}
+            />
+            <div className="preset-row">
+              {supplierChips.map((chip) => {
+                const isSelected =
+                  normalizedCurrentSupplier !== '' &&
+                  normalizeSupplierKey(chip) === normalizedCurrentSupplier;
+                return (
+                  <button
+                    key={chip}
+                    type="button"
+                    className={`chip-btn chip-btn--sm ${
+                      isSelected ? 'chip-btn--active' : ''
+                    }`}
+                    onClick={() => setSupplierName(isSelected ? '' : chip)}
+                    disabled={isSaving}
+                  >
+                    {chip}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="field-hint">
+              Quién le vende o trae el camión (ej: Mayorista, Alvi, CCU,
+              Coca-Cola). Puede ser distinto a la marca del producto.
+            </span>
+          </div>
+
+          {!weighted && (
+            <div className="field">
+              <label htmlFor="product-pack-size" className="field-label">
+                Unidades por pack / caja / display (opcional)
+              </label>
+              <input
+                id="product-pack-size"
+                type="text"
+                inputMode="numeric"
+                maxLength={5}
+                className="input input--numeric"
+                value={defaultPackSizeInput}
+                onChange={(event) =>
+                  setDefaultPackSizeInput(
+                    event.target.value.replace(/[^\d]/g, '').slice(0, 5)
+                  )
+                }
+                placeholder="Ej: 6, 12, 24, 36"
+                disabled={isSaving}
+              />
+              <div className="preset-row">
+                {PACK_SIZE_PRESETS.map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    className={`chip-btn chip-btn--sm ${
+                      defaultPackSizeInput === String(size)
+                        ? 'chip-btn--active'
+                        : ''
+                    }`}
+                    onClick={() =>
+                      setDefaultPackSizeInput(
+                        defaultPackSizeInput === String(size)
+                          ? ''
+                          : String(size)
+                      )
+                    }
+                    disabled={isSaving}
+                  >
+                    Pack ×{size}
+                  </button>
+                ))}
+              </div>
+              <span className="field-hint">
+                Se rellena automáticamente al ingresar un pedido de camión.
+              </span>
+            </div>
+          )}
+
+          <div className="field">
+            <div className="field-label-row">
+              <label htmlFor="product-barcode" className="field-label">
+                Código de barras (opcional · escáner USB)
+              </label>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => {
+                  setBarcodeScannedHint(false);
+                  barcodeInputRef.current?.focus();
+                  barcodeInputRef.current?.select();
+                }}
+                disabled={isSaving}
+              >
+                Enfocar para escanear
+              </button>
+            </div>
+            <input
+              ref={barcodeInputRef}
               id="product-barcode"
               type="text"
               className="input input--mono"
               value={barcode}
-              onChange={(event) => setBarcode(event.target.value)}
+              onChange={(event) => {
+                setBarcode(event.target.value);
+                setBarcodeScannedHint(false);
+              }}
               onKeyDown={(event) => {
                 // Prevent USB barcode scanner trailing Enter from submitting the modal prematurely.
                 if (event.key === 'Enter') {
                   event.preventDefault();
+                  if (barcode.trim() !== '') {
+                    setBarcodeScannedHint(true);
+                  }
                 }
               }}
-              placeholder="Escanee o escriba el código (deje vacío si no tiene)"
+              placeholder="Haga clic aquí y dispare el lector USB (o deje vacío si no tiene)"
               maxLength={64}
               disabled={isSaving}
             />
+            {barcodeScannedHint && barcode.trim() !== '' && (
+              <span className="field-hint text-success-strong">
+                Código capturado: {barcode.trim()} · Revise los demás campos y
+                presione guardar.
+              </span>
+            )}
           </div>
 
           <div className="checkbox-group">

@@ -9,6 +9,7 @@ export async function fetchProducts(
   options: {
     query?: string;
     category?: ProductCategory | '';
+    supplier?: string;
     includeInactive?: boolean;
     signal?: AbortSignal;
   } = {}
@@ -19,6 +20,9 @@ export async function fetchProducts(
   }
   if (options.category) {
     params.set('category', options.category);
+  }
+  if (options.supplier && options.supplier.trim() !== '') {
+    params.set('supplier', options.supplier.trim());
   }
   if (options.includeInactive) {
     params.set('includeInactive', 'true');
@@ -77,22 +81,70 @@ export async function patchProductPrice(
   return data.product;
 }
 
-export async function patchProductStatus(
+export async function patchProductQuickAccess(
   id: number,
-  active: boolean
+  payload: { quickAccess: boolean; operatorId?: number | null }
 ): Promise<Product> {
   const data = await apiRequest<{ product: Product }>(
-    `/api/products/${id}/status`,
+    `/api/products/${id}/quick-access`,
     {
       method: 'PATCH',
-      body: { active },
+      body: payload,
     }
   );
   return data.product;
 }
 
-export async function deleteProduct(id: number): Promise<{ deletedId: number }> {
+export async function uploadProductImage(
+  id: number,
+  payload: { operatorId: number; imageDataUrl: string }
+): Promise<Product> {
+  const data = await apiRequest<{ product: Product }>(
+    `/api/products/${id}/image`,
+    {
+      method: 'POST',
+      body: payload,
+      timeoutMs: 15000,
+    }
+  );
+  return data.product;
+}
+
+export async function deleteProductImage(
+  id: number,
+  operatorId: number
+): Promise<Product> {
+  const data = await apiRequest<{ product: Product }>(
+    `/api/products/${id}/image`,
+    {
+      method: 'DELETE',
+      body: { operatorId },
+    }
+  );
+  return data.product;
+}
+
+export async function patchProductStatus(
+  id: number,
+  active: boolean,
+  operatorId: number
+): Promise<Product> {
+  const data = await apiRequest<{ product: Product }>(
+    `/api/products/${id}/status`,
+    {
+      method: 'PATCH',
+      body: { active, operatorId },
+    }
+  );
+  return data.product;
+}
+
+export async function deleteProduct(
+  id: number,
+  operatorId: number
+): Promise<{ deletedId: number }> {
   return apiRequest<{ deletedId: number }>(`/api/products/${id}`, {
     method: 'DELETE',
+    body: { operatorId },
   });
 }

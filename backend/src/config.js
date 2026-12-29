@@ -3,8 +3,18 @@ import { fileURLToPath } from 'node:url';
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 3000;
-const MIN_PORT = 1;
+const MIN_PORT = 0;
 const MAX_PORT = 65535;
+const DEFAULT_SQLITE_BUSY_TIMEOUT_MS = 5000;
+const DEFAULT_SQLITE_CACHE_SIZE_KB = -16000;
+const DEFAULT_STORE_NAME = 'Almacén Don Pepe';
+const DEFAULT_STORE_SUBTITLE = 'Almacén de barrio';
+const DEFAULT_STORE_LOCALE = 'es-CL';
+const DEFAULT_STORE_TIME_ZONE = 'America/Santiago';
+const DEFAULT_CURRENCY_CODE = 'CLP';
+const DEFAULT_INITIAL_ADMIN_NAME = 'Admin';
+const DEFAULT_INITIAL_ADMIN_PIN = '0000';
+const PIN_PATTERN = /^\d{4}$/;
 
 function parsePort(rawValue) {
   if (rawValue === undefined || rawValue.trim() === '') {
@@ -18,6 +28,17 @@ function parsePort(rawValue) {
     );
   }
 
+  return parsed;
+}
+
+function parsePositiveIntEnv(rawValue, fallback, name) {
+  if (rawValue === undefined || rawValue.trim() === '') {
+    return fallback;
+  }
+  const parsed = Number(rawValue);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid ${name} value "${rawValue}". Expected a positive integer.`);
+  }
   return parsed;
 }
 
@@ -35,6 +56,19 @@ function parseBooleanEnv(rawValue, defaultValue = false) {
   throw new Error(
     `Invalid boolean environment value "${rawValue}". Expected "true", "false", "1", or "0".`
   );
+}
+
+function parseInitialAdminPin(rawValue) {
+  if (rawValue === undefined || rawValue.trim() === '') {
+    return DEFAULT_INITIAL_ADMIN_PIN;
+  }
+  const trimmed = rawValue.trim();
+  if (!PIN_PATTERN.test(trimmed)) {
+    throw new Error(
+      'Invalid INITIAL_ADMIN_PIN value. Expected exactly 4 numeric digits.'
+    );
+  }
+  return trimmed;
 }
 
 const explicitDbPath = process.env.DB_PATH?.trim();
@@ -59,11 +93,28 @@ export const config = Object.freeze({
   dataDir: resolvedDataDir,
   dbPath: resolvedDbPath,
   backupsDir: resolve(resolvedDataDir, 'backups'),
+  productImagesDir: resolve(resolvedDataDir, 'product-images'),
   runtimeStatePath: resolve(resolvedDataDir, 'server-runtime.json'),
   frontendDistDir: resolvedFrontendDistDir,
   seedSampleData: parseBooleanEnv(process.env.SEED_SAMPLE_DATA, false),
-  sqliteBusyTimeoutMs: 5000,
+  sqliteBusyTimeoutMs: parsePositiveIntEnv(
+    process.env.SQLITE_BUSY_TIMEOUT_MS,
+    DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
+    'SQLITE_BUSY_TIMEOUT_MS'
+  ),
+  sqliteCacheSizeKb: DEFAULT_SQLITE_CACHE_SIZE_KB,
   shutdownTimeoutMs: 5000,
   httpHeadersTimeoutMs: 10000,
   httpRequestTimeoutMs: 15000,
+  storeName: process.env.STORE_NAME?.trim() || DEFAULT_STORE_NAME,
+  storeSubtitle: process.env.STORE_SUBTITLE?.trim() || DEFAULT_STORE_SUBTITLE,
+  storeLocale: process.env.STORE_LOCALE?.trim() || DEFAULT_STORE_LOCALE,
+  storeTimeZone:
+    process.env.STORE_TIME_ZONE?.trim() || DEFAULT_STORE_TIME_ZONE,
+  currencyCode: DEFAULT_CURRENCY_CODE,
+  initialAdminName:
+    process.env.INITIAL_ADMIN_NAME?.trim() || DEFAULT_INITIAL_ADMIN_NAME,
+  initialAdminPin: parseInitialAdminPin(process.env.INITIAL_ADMIN_PIN),
+  defaultLowStockUnit: 5,
+  defaultLowStockGrams: 2000,
 });

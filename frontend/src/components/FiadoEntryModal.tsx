@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useAppConfig } from '../context/AppConfigContext';
 import type {
   CreateFiadoEntryPayload,
   FiadoCustomer,
@@ -25,8 +26,6 @@ interface FiadoEntryModalProps {
   onClose: () => void;
 }
 
-const PAYMENT_PRESETS = [1000, 2000, 5000, 10000, 20000];
-
 export function FiadoEntryModal({
   open,
   mode,
@@ -35,6 +34,8 @@ export function FiadoEntryModal({
   onSubmitEntry,
   onClose,
 }: FiadoEntryModalProps) {
+  const { config: storeConfig } = useAppConfig();
+  const paymentPresets = storeConfig.presets.paymentPresets;
   const [amountInput, setAmountInput] = useState('');
   const [direction, setDirection] = useState<AdjustmentDirection>('decrease');
   const [note, setNote] = useState('');
@@ -60,6 +61,11 @@ export function FiadoEntryModal({
     submittingRef.current = false;
   }, [open, mode, customer?.id]);
 
+  // Never carry a pending confirmation modal across an operator switch.
+  useEffect(() => {
+    setConfirmOpen(false);
+  }, [operator?.id]);
+
   useModalDialog({
     open: open && customer !== null && operator !== null,
     busy: isSaving,
@@ -73,9 +79,13 @@ export function FiadoEntryModal({
     return null;
   }
 
+  const maxClpAmount = storeConfig.limits.maxClpAmount;
+  const maxClpDigits = String(maxClpAmount).length;
   const parsedPositiveAmount = parseDigitsToInt(amountInput);
   const isAmountValid =
-    parsedPositiveAmount !== null && parsedPositiveAmount > 0;
+    parsedPositiveAmount !== null &&
+    parsedPositiveAmount > 0 &&
+    parsedPositiveAmount <= maxClpAmount;
 
   const signedDeltaClp = !isAmountValid
     ? 0
@@ -98,8 +108,15 @@ export function FiadoEntryModal({
       return;
     }
 
-    if (!isAmountValid) {
+    if (parsedPositiveAmount === null || parsedPositiveAmount <= 0) {
       setErrorMessage('Ingrese un monto entero mayor a $0.');
+      return;
+    }
+
+    if (parsedPositiveAmount > maxClpAmount) {
+      setErrorMessage(
+        `El monto no puede superar ${formatClp(maxClpAmount)}.`
+      );
       return;
     }
 
@@ -282,10 +299,15 @@ export function FiadoEntryModal({
                 id="fiado-entry-amount"
                 type="text"
                 inputMode="numeric"
+                maxLength={maxClpDigits}
                 className="input input--xl input--numeric"
                 value={amountInput}
                 onChange={(event) => {
-                  setAmountInput(event.target.value.replace(/[^\d]/g, ''));
+                  setAmountInput(
+                    event.target.value
+                      .replace(/[^\d]/g, '')
+                      .slice(0, maxClpDigits)
+                  );
                   setErrorMessage(null);
                 }}
                 placeholder="Ej: 5000"
@@ -312,7 +334,7 @@ export function FiadoEntryModal({
                       Abono total ({formatClp(customer.currentBalanceClp)})
                     </button>
                   )}
-                  {PAYMENT_PRESETS.map((preset) => (
+                  {paymentPresets.map((preset) => (
                     <button
                       key={preset}
                       type="button"
@@ -352,7 +374,7 @@ export function FiadoEntryModal({
                     ? 'Ej: Abono en efectivo en mostrador'
                     : 'Ej: Corrección por cobro duplicado de pan'
                 }
-                maxLength={240}
+                maxLength={storeConfig.limits.maxLedgerNoteLength}
                 required={mode === 'adjustment'}
                 disabled={isSaving}
               />

@@ -24,7 +24,9 @@ function isUniqueOperatorNameError(error) {
  * @param {{ includeInactive?: boolean }} [options]
  */
 export function listOperators(db, { includeInactive = false } = {}) {
-  const whereClause = includeInactive ? '' : 'WHERE active = 1';
+  const whereClause = includeInactive
+    ? 'WHERE deleted_at IS NULL'
+    : 'WHERE deleted_at IS NULL AND active = 1';
   const rows = db
     .prepare(
       `
@@ -40,7 +42,7 @@ export function listOperators(db, { includeInactive = false } = {}) {
 }
 
 /**
- * Fetches a single operator by ID without exposing PIN hashes.
+ * Fetches a single non-deleted operator by ID without exposing PIN hashes.
  * @param {import('node:sqlite').DatabaseSync} db
  * @param {number} operatorId
  */
@@ -50,7 +52,7 @@ function getOperatorById(db, operatorId) {
       `
       SELECT id, name, active, created_at
       FROM operators
-      WHERE id = ?
+      WHERE id = ? AND deleted_at IS NULL
       `
     )
     .get(operatorId);
@@ -91,7 +93,7 @@ export function verifyOperatorPin(db, { operatorId, pin }) {
       `
       SELECT id, name, pin_hash, active, created_at
       FROM operators
-      WHERE id = ?
+      WHERE id = ? AND deleted_at IS NULL
       `
     )
     .get(operatorId);
@@ -224,7 +226,9 @@ export function updateOperatorStatus(db, targetId, { operatorId, active }) {
 
     if (active === 0 && existing.active) {
       const activeCountRow = db
-        .prepare('SELECT COUNT(*) AS count FROM operators WHERE active = 1')
+        .prepare(
+          'SELECT COUNT(*) AS count FROM operators WHERE active = 1 AND deleted_at IS NULL'
+        )
         .get();
       const activeCount = Number(activeCountRow?.count ?? 0);
       if (activeCount <= 1) {
@@ -239,7 +243,7 @@ export function updateOperatorStatus(db, targetId, { operatorId, active }) {
       `
       UPDATE operators
       SET active = ?
-      WHERE id = ?
+      WHERE id = ? AND deleted_at IS NULL
       `
     ).run(active, targetId);
 
@@ -248,5 +252,108 @@ export function updateOperatorStatus(db, targetId, { operatorId, active }) {
       `[operators] Set operator #${updated.id} active=${updated.active} by operator #${actingOperator.id} at ${now}`
     );
     return updated;
+  });
+}
+
+function operatorHasAuditHistory(db, operatorId) {
+  const row = db
+    .prepare(
+      `
+      SELECT
+        EXISTS(SELECT 1 FROM sales_log WHERE operator_id = ?) AS has_sales,
+        EXISTS(SELECT 1 FROM fiado_ledger WHERE operator_id = ?) AS has_fiado,
+        EXISTS(SELECT 1 FROM purchases WHERE operator_id = ?) AS has_purchases,
+        EXISTS(SELECT 1 FROM merma_log WHERE operator_id = ?) AS has_merma,
+        EXISTS(SELECT 1 FROM stock_adjustments WHERE operator_id = ?) AS has_adjustments,
+        EXISTS(SELECT 1 FROM cash_closes WHERE operator_id = ?) AS has_cash_closes,
+        EXISTS(
+          SELECT 1 FROM products
+          WHERE updated_by_operator_id = ? OR deleted_by_operator_id = ?
+        ) AS has_products,
+        EXISTS(SELECT 1 FROM fiado_customers WHERE deleted_by_operator_id = ?) AS has_fiado_deletes,
+        EXISTS(SELECT 1 FROM operators WHERE deleted_by_operator_id = ?) AS has_operator_deletes,
+        EXISTS(SELECT 1 FROM store_settings WHERE updated_by_operator_id = ?) AS has_settings
+      `
+    )
+    .get(
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId
+    );
+
+  return (
+    Number(row?.has_sales ?? 0) === 1 ||
+    Number(row?.has_fiado ?? 0) === 1 ||
+    Number(row?.has_purchases ?? 0) === 1 ||
+    Number(row?.has_merma ?? 0) === 1 ||
+    Number(row?.has_adjustments ?? 0) === 1 ||
+    Number(row?.has_cash_closes ?? 0) === 1 ||
+    Number(row?.has_products ?? 0) === 1 ||
+    Number(row?.has_fiado_deletes ?? 0) === 1 ||
+    Number(row?.has_operator_deletes ?? 0) === 1 ||
+    Number(row?.has_settings ?? 0) === 1
+  );
+}
+
+/**
+ * Removes an operator from the directory. Prevents removing the last active operator.
+ * Hard-deletes if unreferenced; otherwise soft-deletes to preserve audit trail integrity.
+ * @param {import('node:sqlite').DatabaseSync} db
+ * @param {number} targetId
+ * @param {{ operatorId: number }} input
+ */
+export function deleteOperator(db, targetId, { operatorId }) {
+  const now = new Date().toISOString();
+
+  return withImmediateTransaction(db, () => {
+    const actingOperator = assertActiveOperator(db, operatorId);
+    const existing = getOperatorById(db, targetId);
+    if (!existing) {
+      throw new HttpError(404, 'Operador no encontrado.');
+    }
+
+    if (existing.active) {
+      const activeCountRow = db
+        .prepare(
+          'SELECT COUNT(*) AS count FROM operators WHERE active = 1 AND deleted_at IS NULL'
+        )
+        .get();
+      const activeCount = Number(activeCountRow?.count ?? 0);
+      if (activeCount <= 1) {
+        throw new HttpError(
+          409,
+          'No se puede eliminar al último operador activo del almacén. Cree o reactive otro operador primero.'
+        );
+      }
+    }
+
+    if (operatorHasAuditHistory(db, targetId)) {
+      db.prepare(
+        `
+        UPDATE operators
+        SET active = 0, deleted_at = ?, deleted_by_operator_id = ?
+        WHERE id = ?
+        `
+      ).run(now, actingOperator.id, targetId);
+
+      console.log(
+        `[operators] Archived operator #${targetId} ("${existing.name}") with audit history intact by operator #${actingOperator.id} at ${now}`
+      );
+      return { deletedId: targetId, mode: 'archived' };
+    }
+
+    db.prepare('DELETE FROM operators WHERE id = ?').run(targetId);
+    console.log(
+      `[operators] Deleted operator #${targetId} ("${existing.name}") by operator #${actingOperator.id} at ${now}`
+    );
+    return { deletedId: targetId, mode: 'deleted' };
   });
 }

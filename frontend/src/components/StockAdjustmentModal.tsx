@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { useAppConfig } from '../context/AppConfigContext';
 import type {
   CreateStockAdjustmentPayload,
   Operator,
@@ -6,6 +7,7 @@ import type {
 } from '../types/domain';
 import {
   formatGrams,
+  formatGramsAsKgInput,
   formatSignedStockDelta,
   formatStockAmount,
   isWeightedMode,
@@ -24,13 +26,6 @@ interface StockAdjustmentModalProps {
 
 type WeightInputUnit = 'kg' | 'g';
 
-const QUICK_REASONS = [
-  'Conteo físico',
-  'Diferencia de balanza',
-  'Error de ingreso',
-  'Reposición sin registrar',
-];
-
 function formatInitialWeight(grams: number): { unit: WeightInputUnit; value: string } {
   if (grams < 0) {
     return { unit: 'kg', value: '' };
@@ -39,9 +34,7 @@ function formatInitialWeight(grams: number): { unit: WeightInputUnit; value: str
     return { unit: 'kg', value: '0' };
   }
   if (grams >= 1000) {
-    const kg = grams / 1000;
-    const raw = Number.isInteger(kg) ? String(kg) : String(kg).replace('.', ',');
-    return { unit: 'kg', value: raw };
+    return { unit: 'kg', value: formatGramsAsKgInput(grams) };
   }
   return { unit: 'g', value: String(grams) };
 }
@@ -53,6 +46,8 @@ export function StockAdjustmentModal({
   onSubmit,
   onClose,
 }: StockAdjustmentModalProps) {
+  const { config: storeConfig } = useAppConfig();
+  const quickReasons = storeConfig.presets.stockAdjustmentReasons;
   const [countInput, setCountInput] = useState('');
   const [weightUnit, setWeightUnit] = useState<WeightInputUnit>('kg');
   const [reason, setReason] = useState('');
@@ -62,9 +57,21 @@ export function StockAdjustmentModal({
   const submittingRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevProductIdRef = useRef<number | null>(null);
 
+  // Reset form ONLY when modal opens or switches to a different product ID,
+  // so background refreshes never overwrite operator typing.
   useEffect(() => {
-    if (!open || !product) {
+    const currentId = product?.id ?? null;
+    const justOpened = open && !wasOpenRef.current;
+    const switchedTarget =
+      open && wasOpenRef.current && prevProductIdRef.current !== currentId;
+
+    wasOpenRef.current = open;
+    prevProductIdRef.current = currentId;
+
+    if (!open || !product || (!justOpened && !switchedTarget)) {
       return;
     }
 
@@ -129,6 +136,18 @@ export function StockAdjustmentModal({
         weighted
           ? 'Ingrese un peso contado válido (0 o mayor). Para kilos use coma o punto, ej: 12,5.'
           : 'Ingrese una cantidad entera válida (0 o mayor).'
+      );
+      return;
+    }
+
+    const maxStockAllowed = weighted
+      ? storeConfig.limits.maxBulkGrams
+      : storeConfig.limits.maxBulkQuantity;
+    if (parsedNewStock > maxStockAllowed) {
+      setErrorMessage(
+        weighted
+          ? `El stock contado supera el máximo permitido (${formatGrams(maxStockAllowed)}).`
+          : `El stock contado supera el máximo permitido (${maxStockAllowed.toLocaleString('es-CL')}).`
       );
       return;
     }
@@ -250,12 +269,7 @@ export function StockAdjustmentModal({
                   onClick={() => {
                     if (weightUnit !== 'kg') {
                       if (parsedNewStock !== null) {
-                        const kg = parsedNewStock / 1000;
-                        setCountInput(
-                          Number.isInteger(kg)
-                            ? String(kg)
-                            : String(kg).replace('.', ',')
-                        );
+                        setCountInput(formatGramsAsKgInput(parsedNewStock));
                       }
                       setWeightUnit('kg');
                     }
@@ -349,7 +363,7 @@ export function StockAdjustmentModal({
               Motivo del ajuste
             </label>
             <div className="filter-pills">
-              {QUICK_REASONS.map((preset) => (
+              {quickReasons.map((preset) => (
                 <button
                   key={preset}
                   type="button"

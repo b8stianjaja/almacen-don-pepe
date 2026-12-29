@@ -68,3 +68,16 @@ export async function patchOperatorStatus(
   );
   return data.operator;
 }
+
+export async function deleteOperator(
+  id: number,
+  operatorId: number
+): Promise<{ deletedId: number; mode?: 'deleted' | 'archived' }> {
+  return apiRequest<{ deletedId: number; mode?: 'deleted' | 'archived' }>(
+    `/api/operators/${id}`,
+    {
+      method: 'DELETE',
+      body: { operatorId },
+    }
+  );
+}

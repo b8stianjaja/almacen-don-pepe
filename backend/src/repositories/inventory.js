@@ -5,11 +5,13 @@ import {
   calculateWeightedCostClp,
   isWeightedPricingMode,
   MAX_BULK_QUANTITY,
+  MAX_CLP_AMOUNT,
+  MAX_INVENTORY_NOTE_LENGTH,
   MERMA_REASONS,
   PURCHASE_SOURCE_TYPES,
 } from '../utils/validation.js';
 import { assertActiveOperator } from './operators.js';
-import { getProductById } from './products.js';
+import { getProductById, mapProductRow } from './products.js';
 
 const DEFAULT_HISTORY_LIMIT = 25;
 const MAX_HISTORY_LIMIT = 100;
@@ -76,6 +78,14 @@ function mapStockAdjustmentRow(row) {
   return {
     id: Number(row.id),
     productId: Number(row.product_id),
+    productName:
+      row.product_name === null || row.product_name === undefined
+        ? null
+        : String(row.product_name),
+    productCategory:
+      row.product_category === null || row.product_category === undefined
+        ? null
+        : String(row.product_category),
     pricingMode: String(row.pricing_mode),
     previousStockAmount: Number(row.previous_stock_amount),
     deltaAmount: Number(row.delta_amount),
@@ -115,7 +125,7 @@ export function recordPurchase(
         `
         SELECT id, name, category, pricing_mode, cost_clp, stock_amount, active
         FROM products
-        WHERE id = ?
+        WHERE id = ? AND deleted_at IS NULL
         `
       )
       .get(productId);
@@ -257,6 +267,256 @@ export function recordPurchase(
   });
 }
 
+function buildBatchItemNote(item, batchNote) {
+  const parts = [];
+  if (item.packs !== null && item.unitsPerPack !== null) {
+    const packWord = item.packs === 1 ? 'pack' : 'packs';
+    const costSuffix =
+      item.packCostClp !== null
+        ? ` ($${item.packCostClp.toLocaleString('es-CL')} c/pack)`
+        : '';
+    parts.push(`${item.packs} ${packWord} × ${item.unitsPerPack} unid.${costSuffix}`);
+  }
+  if (item.note) {
+    parts.push(item.note);
+  } else if (batchNote) {
+    parts.push(batchNote);
+  }
+  if (parts.length === 0) {
+    return null;
+  }
+  const combined = parts.join(' · ');
+  return combined.length > MAX_INVENTORY_NOTE_LENGTH
+    ? `${combined.slice(0, MAX_INVENTORY_NOTE_LENGTH - 1)}…`
+    : combined;
+}
+
+/**
+ * Atomically records a multi-item distributor delivery (e.g. CCU, Coca-Cola, Fruna)
+ * inside a single BEGIN IMMEDIATE transaction. Any invalid line rolls back the entire delivery.
+ */
+export function recordBatchPurchase(
+  db,
+  { operatorId, sourceType, supplierName, note, items }
+) {
+  const purchasedAt = new Date().toISOString();
+
+  return withImmediateTransaction(db, () => {
+    const operator = assertActiveOperator(db, operatorId);
+
+    const selectProductStmt = db.prepare(
+      `
+      SELECT id, name, category, pricing_mode, cost_clp, stock_amount, active
+      FROM products
+      WHERE id = ? AND deleted_at IS NULL
+      `
+    );
+
+    const insertPurchaseStmt = db.prepare(
+      `
+      INSERT INTO purchases (
+        product_id,
+        product_name_snapshot,
+        pricing_mode,
+        source_type,
+        supplier_name,
+        quantity,
+        grams,
+        total_cost_clp,
+        computed_unit_cost_clp,
+        cost_updated,
+        operator_id,
+        note,
+        purchased_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `
+    );
+
+    const updateProductWithCostStmt = db.prepare(
+      `
+      UPDATE products
+      SET
+        stock_amount = stock_amount + ?,
+        cost_clp = ?,
+        updated_by_operator_id = ?,
+        updated_at = ?
+      WHERE id = ?
+      `
+    );
+
+    const updateProductStockOnlyStmt = db.prepare(
+      `
+      UPDATE products
+      SET
+        stock_amount = stock_amount + ?,
+        updated_at = ?
+      WHERE id = ?
+      `
+    );
+
+    const purchases = [];
+    const touchedProductIds = new Set();
+    let batchTotalCostClp = 0;
+
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index];
+      const prefix = items.length > 1 ? `Ítem #${index + 1}: ` : '';
+
+      const product = selectProductStmt.get(item.productId);
+      if (!product) {
+        throw new HttpError(
+          404,
+          `${prefix}El producto seleccionado no existe.`
+        );
+      }
+
+      if (Number(product.active) !== 1) {
+        throw new HttpError(
+          409,
+          `${prefix}No se puede registrar compra en el producto inactivo "${product.name}". Reactívelo primero en el catálogo.`
+        );
+      }
+
+      const pricingMode = String(product.pricing_mode);
+      const weighted = isWeightedPricingMode(pricingMode);
+
+      if (weighted && item.grams === null) {
+        throw new HttpError(
+          400,
+          `${prefix}"${product.name}" se controla por peso. Indique kilos o gramos comprados.`
+        );
+      }
+      if (!weighted && item.quantity === null) {
+        throw new HttpError(
+          400,
+          `${prefix}"${product.name}" se controla por unidad o atado. Indique packs o cantidad entera.`
+        );
+      }
+
+      const computedUnitCostClp = calculateComputedUnitCostClp({
+        pricingMode,
+        quantity: item.quantity,
+        grams: item.grams,
+        totalCostClp: item.totalCostClp,
+      });
+
+      batchTotalCostClp += item.totalCostClp;
+      if (
+        !Number.isSafeInteger(batchTotalCostClp) ||
+        batchTotalCostClp > MAX_CLP_AMOUNT
+      ) {
+        throw new HttpError(
+          400,
+          'El total acumulado del pedido supera el máximo permitido.'
+        );
+      }
+
+      const lineNote = buildBatchItemNote(item, note);
+      const productIdNum = Number(product.id);
+      const productNameStr = String(product.name);
+
+      const insertResult = insertPurchaseStmt.run(
+        productIdNum,
+        productNameStr,
+        pricingMode,
+        sourceType,
+        supplierName,
+        item.quantity,
+        item.grams,
+        item.totalCostClp,
+        computedUnitCostClp,
+        item.updateProductCost ? 1 : 0,
+        operator.id,
+        lineNote,
+        purchasedAt
+      );
+
+      const stockIncrement = weighted ? item.grams : item.quantity;
+      if (item.updateProductCost) {
+        updateProductWithCostStmt.run(
+          stockIncrement,
+          computedUnitCostClp,
+          operator.id,
+          purchasedAt,
+          productIdNum
+        );
+      } else {
+        updateProductStockOnlyStmt.run(
+          stockIncrement,
+          purchasedAt,
+          productIdNum
+        );
+      }
+
+      purchases.push({
+        id: Number(insertResult.lastInsertRowid),
+        productId: productIdNum,
+        productName: productNameStr,
+        productCategory:
+          product.category === null || product.category === undefined
+            ? null
+            : String(product.category),
+        pricingMode,
+        sourceType,
+        supplierName,
+        quantity: item.quantity,
+        grams: item.grams,
+        totalCostClp: item.totalCostClp,
+        computedUnitCostClp,
+        costUpdated: Boolean(item.updateProductCost),
+        operatorId: operator.id,
+        operatorName: operator.name,
+        note: lineNote,
+        purchasedAt,
+      });
+      touchedProductIds.add(productIdNum);
+    }
+
+    const updatedProducts = [];
+    if (touchedProductIds.size > 0) {
+      const idList = Array.from(touchedProductIds);
+      const placeholders = idList.map(() => '?').join(', ');
+      const updatedRows = db
+        .prepare(
+          `
+          SELECT
+            id,
+            name,
+            barcode,
+            category,
+            pricing_mode,
+            sale_price_clp,
+            cost_clp,
+            stock_amount,
+            min_stock_amount,
+            supplier_name,
+            default_pack_size,
+            image_filename,
+            quick_access,
+            active,
+            updated_by_operator_id,
+            created_at,
+            updated_at
+          FROM products
+          WHERE id IN (${placeholders})
+          `
+        )
+        .all(...idList);
+
+      for (const row of updatedRows) {
+        updatedProducts.push(mapProductRow(row));
+      }
+    }
+
+    return {
+      purchases,
+      updatedProducts,
+      totalCostClp: batchTotalCostClp,
+      itemCount: purchases.length,
+    };
+  });
+}
+
 export function listPurchases(
   db,
   { limit = DEFAULT_HISTORY_LIMIT, productId = null, sourceType = '' } = {}
@@ -333,7 +593,7 @@ export function recordMerma(
         `
         SELECT id, name, category, pricing_mode, cost_clp, stock_amount, active
         FROM products
-        WHERE id = ?
+        WHERE id = ? AND deleted_at IS NULL
         `
       )
       .get(productId);
@@ -520,7 +780,7 @@ export function adjustProductStock(
         `
         SELECT id, name, pricing_mode, stock_amount
         FROM products
-        WHERE id = ?
+        WHERE id = ? AND deleted_at IS NULL
         `
       )
       .get(productId);
@@ -592,6 +852,8 @@ export function adjustProductStock(
         SELECT
           sa.id,
           sa.product_id,
+          p.name AS product_name,
+          p.category AS product_category,
           sa.pricing_mode,
           sa.previous_stock_amount,
           sa.delta_amount,
@@ -602,6 +864,7 @@ export function adjustProductStock(
           sa.created_at
         FROM stock_adjustments sa
         INNER JOIN operators op ON op.id = sa.operator_id
+        LEFT JOIN products p ON p.id = sa.product_id
         WHERE sa.id = ?
         `
       )
@@ -612,4 +875,52 @@ export function adjustProductStock(
       product: getProductById(db, Number(product.id)),
     };
   });
+}
+
+/**
+ * Lists recent manual physical-count stock adjustments ordered newest first.
+ */
+export function listStockAdjustments(
+  db,
+  { limit = DEFAULT_HISTORY_LIMIT, productId = null } = {}
+) {
+  const safeLimit = clampHistoryLimit(limit);
+  const conditions = [];
+  const params = [];
+
+  if (productId !== null) {
+    conditions.push('sa.product_id = ?');
+    params.push(productId);
+  }
+
+  const whereClause =
+    conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const rows = db
+    .prepare(
+      `
+      SELECT
+        sa.id,
+        sa.product_id,
+        p.name AS product_name,
+        p.category AS product_category,
+        sa.pricing_mode,
+        sa.previous_stock_amount,
+        sa.delta_amount,
+        sa.new_stock_amount,
+        sa.reason,
+        sa.operator_id,
+        op.name AS operator_name,
+        sa.created_at
+      FROM stock_adjustments sa
+      INNER JOIN operators op ON op.id = sa.operator_id
+      LEFT JOIN products p ON p.id = sa.product_id
+      ${whereClause}
+      ORDER BY sa.created_at DESC, sa.id DESC
+      LIMIT ?
+      `
+    )
+    .all(...params, safeLimit);
+
+  return rows.map(mapStockAdjustmentRow);
 }

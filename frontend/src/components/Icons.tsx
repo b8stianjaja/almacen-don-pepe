@@ -29,37 +29,52 @@ export function BrandMarkIcon({ size = 40, ...props }: IconProps) {
       aria-hidden="true"
       {...props}
     >
-      <rect width="64" height="64" rx="16" fill="#B83B2A" />
+      <defs>
+        <linearGradient id="adpTileBg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#C84632" />
+          <stop offset="55%" stopColor="#A63222" />
+          <stop offset="100%" stopColor="#7C2217" />
+        </linearGradient>
+        <linearGradient id="adpWindowGlow" x1="34" y1="35" x2="44" y2="45" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F5C36A" />
+          <stop offset="100%" stopColor="#D4822A" />
+        </linearGradient>
+      </defs>
+      <rect width="64" height="64" rx="16" fill="url(#adpTileBg)" />
       <rect
         x="3.5"
         y="3.5"
         width="57"
         height="57"
         rx="12.5"
-        stroke="#FAF4EB"
-        strokeOpacity="0.2"
-        strokeWidth="1.5"
+        stroke="#F6DEC0"
+        strokeOpacity="0.34"
+        strokeWidth="1.4"
       />
-      <path d="M13 24L17 14H47L51 24H13Z" fill="#FAF4EB" />
+      <path d="M12.5 23.5L16.5 13.5H47.5L51.5 23.5H12.5Z" fill="#FFF8EE" />
+      <path d="M16.5 13.5L14.5 23.5H25L26 13.5H16.5Z" fill="#EFE0C9" />
+      <path d="M38 13.5L39 23.5H49.5L47.5 13.5H38Z" fill="#EFE0C9" />
       <path
-        d="M13 24C13 27.3 15.7 30 19 30C22.3 30 25 27.3 25 24H13Z"
-        fill="#F2D7B6"
-      />
-      <path
-        d="M25 24C25 27.3 27.7 30 31 30C34.3 30 37 27.3 37 24H25Z"
-        fill="#FAF4EB"
+        d="M12.5 23.5C12.5 27 15.3 29.8 18.75 29.8C22.2 29.8 25 27 25 23.5H12.5Z"
+        fill="#E9C79B"
       />
       <path
-        d="M37 24C37 27.3 39.7 30 43 30C46.3 30 49 27.3 49 24H37Z"
-        fill="#F2D7B6"
+        d="M25 23.5C25 27 27.8 29.8 31.25 29.8C34.7 29.8 37.5 27 37.5 23.5H25Z"
+        fill="#FFF8EE"
+      />
+      <path
+        d="M37.5 23.5C37.5 27 40.3 29.8 43.75 29.8C47.2 29.8 50 27 50 23.5H37.5Z"
+        fill="#E9C79B"
       />
       <path
         d="M17 31H47V48C47 49.6569 45.6569 51 44 51H20C18.3431 51 17 49.6569 17 48V31Z"
-        fill="#FAF4EB"
+        fill="#FFF8EE"
       />
-      <rect x="22" y="37" width="9" height="14" rx="2" fill="#B83B2A" />
-      <rect x="34" y="36" width="9" height="8" rx="2" fill="#D9822B" />
-      <circle cx="28.5" cy="44" r="1.1" fill="#FAF4EB" />
+      <rect x="21.5" y="36.5" width="9.5" height="14.5" rx="2" fill="#9A2D1F" />
+      <rect x="34" y="35.5" width="9.5" height="9" rx="2" fill="url(#adpWindowGlow)" />
+      <path d="M34 40H43.5M38.75 35.5V44.5" stroke="#FFF8EE" strokeOpacity="0.6" strokeWidth="1" />
+      <circle cx="28.5" cy="44" r="1.2" fill="#F5C36A" />
+      <path d="M14 52.5H50" stroke="#F6DEC0" strokeOpacity="0.45" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }
@@ -240,6 +255,82 @@ export function ReceiptIcon({ size = 18, ...props }: IconProps) {
       <path d="M5 3v18l2.5-1.5L10 21l2-1.5L14 21l2.5-1.5L19 21V3l-2.5 1.5L14 3l-2 1.5L10 3 7.5 4.5 5 3Z" />
       <path d="M8.5 9h7" />
       <path d="M8.5 13h5" />
+    </svg>
+  );
+}
+
+export function CameraIcon({ size = 18, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h2l1.4-2h4.2l1.4 2h2A2.5 2.5 0 0 1 20 8.5v9A2.5 2.5 0 0 1 17.5 20h-11A2.5 2.5 0 0 1 4 17.5v-9Z" />
+      <circle cx="12" cy="13" r="3.4" />
+    </svg>
+  );
+}
+
+export function StarIcon({
+  size = 16,
+  filled = false,
+  ...props
+}: IconProps & { filled?: boolean }) {
+  return (
+    <svg
+      {...baseProps(size, props)}
+      fill={filled ? 'currentColor' : 'none'}
+    >
+      <path d="m12 3.3 2.6 5.3 5.9.9-4.3 4.2 1 5.8L12 16.7l-5.2 2.8 1-5.8-4.3-4.2 5.9-.9L12 3.3Z" />
+    </svg>
+  );
+}
+
+export function CopyIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </svg>
+  );
+}
+
+export function GridIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+      <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+    </svg>
+  );
+}
+
+export function ListIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M8 6h12" />
+      <path d="M8 12h12" />
+      <path d="M8 18h12" />
+      <circle cx="4" cy="6" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4" cy="12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="4" cy="18" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function ArrowRightIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M5 12h14" />
+      <path d="m13 6 6 6-6 6" />
+    </svg>
+  );
+}
+
+export function TrashIcon({ size = 15, ...props }: IconProps) {
+  return (
+    <svg {...baseProps(size, props)}>
+      <path d="M4 7h16" />
+      <path d="M9 7V4.8A1.8 1.8 0 0 1 10.8 3h2.4A1.8 1.8 0 0 1 15 4.8V7" />
+      <path d="M6.5 7 7.3 19a2 2 0 0 0 2 1.8h5.4a2 2 0 0 0 2-1.8L17.5 7" />
     </svg>
   );
 }

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node src/server.js",
-    "check": "node --check src/config.js && node --check src/migrations.js && node --check src/seed.js && node --check src/db.js && node --check src/utils/crypto.js && node --check src/utils/http.js && node --check src/utils/validation.js && node --check src/repositories/operators.js && node --check src/repositories/fiado.js && node --check src/repositories/inventory.js && node --check src/repositories/products.js && node --check src/repositories/sales.js && node --check src/repositories/cashClose.js && node --check src/repositories/analytics.js && node --check src/repositories/backups.js && node --check src/server.js"
+    "test": "node --test test/*.test.js",
+    "check": "node --check src/config.js && node --check src/migrations.js && node --check src/seed.js && node --check src/db.js && node --check src/utils/crypto.js && node --check src/utils/http.js && node --check src/utils/validation.js && node --check src/utils/zip.js && node --check src/repositories/operators.js && node --check src/repositories/fiado.js && node --check src/repositories/inventory.js && node --check src/repositories/productImages.js && node --check src/repositories/products.js && node --check src/repositories/sales.js && node --check src/repositories/settings.js && node --check src/repositories/cashClose.js && node --check src/repositories/analytics.js && node --check src/repositories/backups.js && node --check src/server.js"
   }
 }

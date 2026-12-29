@@ -1,37 +1,169 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { updateStoreSettings } from '../api/config';
 import {
   createOperator,
+  deleteOperator,
   fetchOperators,
   patchOperatorStatus,
   updateOperator,
 } from '../api/operators';
+import {
+  FALLBACK_STORE_CONFIG,
+  useAppConfig,
+} from '../context/AppConfigContext';
 import type { Operator } from '../types/domain';
-import { formatChileShortDateTime } from '../utils/format';
+import {
+  formatChileShortDateTime,
+  formatClp,
+  formatGramsAsKgInput,
+  parseDigitsToInt,
+  parseWeightInputToGrams,
+  renderFiadoSummaryMessage,
+} from '../utils/format';
 import { useModalDialog } from '../utils/useModalDialog';
 import { ConfirmModal } from './ConfirmModal';
 import { PlusIcon } from './Icons';
+import { OperatorGateBanner } from './OperatorGateBanner';
 import { useToast } from './ToastContext';
 
 interface SettingsPanelProps {
   activeOperator: Operator | null;
   onRequestOperatorPin: (reason?: string) => void;
   onOperatorsChanged: () => Promise<void>;
+  storeBgEnabled: boolean;
+  storeBgAvailable: boolean;
+  onToggleStoreBg: (enabled: boolean) => void;
 }
-
-const PIN_LENGTH = 4;
-const PIN_PATTERN = /^\d{4}$/;
 
 type ModalMode =
   | { kind: 'create' }
   | { kind: 'edit'; operator: Operator }
   | null;
 
+const FIADO_TEMPLATE_TOKENS = ['{nombre}', '{almacen}', '{saldo}'] as const;
+const FIADO_PREVIEW_SAMPLE_BALANCE_CLP = 12_500;
+
+function formatPaymentPresetsInput(presets: readonly number[]): string {
+  return presets.join(', ');
+}
+
+function parsePaymentPresetsInput(
+  raw: string,
+  maxPresets: number,
+  maxClpAmount: number
+): { ok: true; values: number[] } | { ok: false; error: string } {
+  const parts = raw
+    .split(/[,;]+/)
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
+
+  if (parts.length === 0) {
+    return {
+      ok: false,
+      error: 'Ingrese al menos un monto rápido de abono en CLP (ej: 1000, 2000, 5000).',
+    };
+  }
+
+  if (parts.length > maxPresets) {
+    return {
+      ok: false,
+      error: `Puede configurar como máximo ${maxPresets} montos rápidos de abono.`,
+    };
+  }
+
+  const seen = new Set<number>();
+  const values: number[] = [];
+
+  for (const token of parts) {
+    const cleaned = token.replace(/^\$/, '').replace(/\./g, '').trim();
+    if (!/^\d+$/.test(cleaned)) {
+      return {
+        ok: false,
+        error: `El valor "${token}" no es un monto entero válido en CLP.`,
+      };
+    }
+    const parsed = Number.parseInt(cleaned, 10);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > maxClpAmount) {
+      return {
+        ok: false,
+        error: `Cada monto rápido debe estar entre $1 y ${formatClp(maxClpAmount)}.`,
+      };
+    }
+    if (seen.has(parsed)) {
+      return {
+        ok: false,
+        error: `El monto ${formatClp(parsed)} está repetido. Ingrese montos distintos.`,
+      };
+    }
+    seen.add(parsed);
+    values.push(parsed);
+  }
+
+  values.sort((a, b) => a - b);
+  return { ok: true, values };
+}
+
 export function SettingsPanel({
   activeOperator,
   onRequestOperatorPin,
   onOperatorsChanged,
+  storeBgEnabled,
+  storeBgAvailable,
+  onToggleStoreBg,
 }: SettingsPanelProps) {
+  const { config: storeConfig, setStoreConfig } = useAppConfig();
+  const pinLength = storeConfig.limits.pinLength;
+  const pinPattern = new RegExp(`^\\d{${pinLength}}$`);
   const { toastSuccess } = useToast();
+
+  // Store identity & default thresholds form state
+  const [storeNameInput, setStoreNameInput] = useState(storeConfig.store.name);
+  const [storeSubtitleInput, setStoreSubtitleInput] = useState(
+    storeConfig.store.subtitle
+  );
+  const [lowStockUnitInput, setLowStockUnitInput] = useState(
+    String(storeConfig.thresholds.lowStockUnit)
+  );
+  const [lowStockKgInput, setLowStockKgInput] = useState(
+    formatGramsAsKgInput(storeConfig.thresholds.lowStockGrams)
+  );
+  const [storeSettingsError, setStoreSettingsError] = useState<string | null>(
+    null
+  );
+  const [isSavingStoreSettings, setIsSavingStoreSettings] = useState(false);
+  const storeSettingsSubmittingRef = useRef(false);
+
+  // Fiado settings form state
+  const [fiadoPresetsInput, setFiadoPresetsInput] = useState(() =>
+    formatPaymentPresetsInput(storeConfig.presets.paymentPresets)
+  );
+  const [fiadoTemplateInput, setFiadoTemplateInput] = useState(
+    storeConfig.fiado.summaryTemplate
+  );
+  const [fiadoSettingsError, setFiadoSettingsError] = useState<string | null>(
+    null
+  );
+  const [isSavingFiadoSettings, setIsSavingFiadoSettings] = useState(false);
+  const fiadoSettingsSubmittingRef = useRef(false);
+
+  useEffect(() => {
+    setStoreNameInput(storeConfig.store.name);
+    setStoreSubtitleInput(storeConfig.store.subtitle);
+    setLowStockUnitInput(String(storeConfig.thresholds.lowStockUnit));
+    setLowStockKgInput(formatGramsAsKgInput(storeConfig.thresholds.lowStockGrams));
+  }, [
+    storeConfig.store.name,
+    storeConfig.store.subtitle,
+    storeConfig.thresholds.lowStockUnit,
+    storeConfig.thresholds.lowStockGrams,
+  ]);
+
+  useEffect(() => {
+    setFiadoPresetsInput(
+      formatPaymentPresetsInput(storeConfig.presets.paymentPresets)
+    );
+    setFiadoTemplateInput(storeConfig.fiado.summaryTemplate);
+  }, [storeConfig.presets.paymentPresets, storeConfig.fiado.summaryTemplate]);
   const [operators, setOperators] = useState<Operator[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -53,8 +185,14 @@ export function SettingsPanel({
   } | null>(null);
   const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
 
+  // Delete confirmation modal state
+  const [pendingDeleteOperator, setPendingDeleteOperator] =
+    useState<Operator | null>(null);
+  const [isDeletingOperator, setIsDeletingOperator] = useState(false);
+
   const formSubmittingRef = useRef(false);
   const statusSubmittingRef = useRef(false);
+  const deleteSubmittingRef = useRef(false);
   const modalDialogRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
@@ -91,7 +229,7 @@ export function SettingsPanel({
           : 'No se pudo cargar la lista de operadores.'
       );
     } finally {
-      if (loadSeqRef.current === seq) {
+      if (!controller.signal.aborted && loadSeqRef.current === seq) {
         setIsLoading(false);
       }
     }
@@ -107,6 +245,7 @@ export function SettingsPanel({
   useEffect(() => {
     // Clear pending confirmations and close edit modal if operator locks or switches mid-flow.
     setPendingStatusChange(null);
+    setPendingDeleteOperator(null);
     if (!activeOperator) {
       if (!formSubmittingRef.current) {
         setModalMode(null);
@@ -197,7 +336,7 @@ export function SettingsPanel({
     }
 
     if (modalMode.kind === 'create') {
-      if (!PIN_PATTERN.test(formPin)) {
+      if (!pinPattern.test(formPin)) {
         setModalError('El PIN debe tener exactamente 4 dígitos numéricos.');
         return;
       }
@@ -217,7 +356,7 @@ export function SettingsPanel({
       }
 
       if (wantsPinChange) {
-        if (!PIN_PATTERN.test(formPin)) {
+        if (!pinPattern.test(formPin)) {
           setModalError('El nuevo PIN debe tener exactamente 4 dígitos numéricos.');
           return;
         }
@@ -372,30 +511,556 @@ export function SettingsPanel({
     }
   };
 
+  const handleRequestDeleteOperator = (operator: Operator) => {
+    setFeedbackError(null);
+
+    if (
+      !ensureActiveOperator(
+        'Ingrese su PIN de operador para eliminar operadores.'
+      )
+    ) {
+      return;
+    }
+
+    if (operator.active && activeCount <= 1) {
+      setFeedbackError(
+        'No se puede eliminar al último operador activo del almacén. Cree o reactive otro operador primero.'
+      );
+      return;
+    }
+
+    setPendingDeleteOperator(operator);
+  };
+
+  const handleConfirmDeleteOperator = async () => {
+    if (!pendingDeleteOperator || deleteSubmittingRef.current) {
+      return;
+    }
+
+    if (!activeOperator) {
+      setPendingDeleteOperator(null);
+      onRequestOperatorPin(
+        'Ingrese su PIN de operador para completar esta acción.'
+      );
+      return;
+    }
+
+    deleteSubmittingRef.current = true;
+    setIsDeletingOperator(true);
+    setFeedbackError(null);
+
+    const target = pendingDeleteOperator;
+    const deletedSelf = target.id === activeOperator.id;
+
+    try {
+      await deleteOperator(target.id, activeOperator.id);
+      toastSuccess(
+        'Operador eliminado',
+        deletedSelf
+          ? `Se eliminó "${target.name}" y se cerró su turno. Ingrese con otro operador activo.`
+          : `"${target.name}" fue retirado de la lista de operadores.`
+      );
+      setPendingDeleteOperator(null);
+
+      try {
+        await Promise.all([loadAllOperators(), onOperatorsChanged()]);
+      } catch (refreshError) {
+        console.error('Error al refrescar lista de operadores:', refreshError);
+        setFeedbackError(
+          'El operador fue eliminado, pero no se pudo refrescar la lista. Presione Actualizar lista.'
+        );
+      }
+    } catch (error) {
+      console.error('Error al eliminar operador:', error);
+      setFeedbackError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo eliminar al operador.'
+      );
+      setPendingDeleteOperator(null);
+    } finally {
+      deleteSubmittingRef.current = false;
+      setIsDeletingOperator(false);
+    }
+  };
+
+  const handleSaveStoreSettings = async (event: FormEvent) => {
+    event.preventDefault();
+    if (storeSettingsSubmittingRef.current) {
+      return;
+    }
+
+    setStoreSettingsError(null);
+
+    if (!activeOperator) {
+      setStoreSettingsError(
+        'Active su PIN de operador antes de modificar los datos del almacén.'
+      );
+      onRequestOperatorPin(
+        'Ingrese su PIN de operador para guardar los datos y umbrales del almacén.'
+      );
+      return;
+    }
+
+    const trimmedName = storeNameInput.trim();
+    const trimmedSubtitle = storeSubtitleInput.trim();
+    if (trimmedName === '') {
+      setStoreSettingsError('Ingrese el nombre del almacén.');
+      return;
+    }
+    if (trimmedSubtitle === '') {
+      setStoreSettingsError('Ingrese un subtítulo o descripción corta.');
+      return;
+    }
+
+    const parsedUnit = parseDigitsToInt(lowStockUnitInput);
+    if (parsedUnit === null || parsedUnit <= 0) {
+      setStoreSettingsError(
+        'El stock mínimo por defecto en unidades debe ser un entero mayor a 0.'
+      );
+      return;
+    }
+
+    const parsedGrams = parseWeightInputToGrams(lowStockKgInput, 'kg');
+    if (parsedGrams === null || parsedGrams <= 0) {
+      setStoreSettingsError(
+        'El stock mínimo por defecto en kilos debe ser mayor a 0 (ej: 2 o 1,5).'
+      );
+      return;
+    }
+
+    storeSettingsSubmittingRef.current = true;
+    setIsSavingStoreSettings(true);
+
+    try {
+      const updatedConfig = await updateStoreSettings({
+        operatorId: activeOperator.id,
+        storeName: trimmedName,
+        storeSubtitle: trimmedSubtitle,
+        lowStockUnit: parsedUnit,
+        lowStockGrams: parsedGrams,
+      });
+      setStoreConfig(updatedConfig);
+      toastSuccess(
+        'Configuración guardada',
+        `${updatedConfig.store.name} · Mínimo por defecto: ${updatedConfig.thresholds.lowStockUnit} unid. / ${formatGramsAsKgInput(updatedConfig.thresholds.lowStockGrams)} kg`
+      );
+    } catch (error) {
+      console.error('Error al guardar datos del almacén:', error);
+      setStoreSettingsError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudieron guardar los ajustes del almacén.'
+      );
+    } finally {
+      storeSettingsSubmittingRef.current = false;
+      setIsSavingStoreSettings(false);
+    }
+  };
+
+  const parsedFiadoPresetsPreview = parsePaymentPresetsInput(
+    fiadoPresetsInput,
+    storeConfig.limits.maxFiadoPaymentPresets,
+    storeConfig.limits.maxClpAmount
+  );
+
+  const fiadoTemplatePreview = renderFiadoSummaryMessage(
+    fiadoTemplateInput.trim() || FALLBACK_STORE_CONFIG.fiado.summaryTemplate,
+    {
+      customerName: 'Sra. Rosa',
+      storeName: storeConfig.store.name,
+      balanceClp: FIADO_PREVIEW_SAMPLE_BALANCE_CLP,
+    }
+  );
+
+  const handleInsertFiadoToken = (token: string) => {
+    setFiadoTemplateInput((prev) => {
+      const separator =
+        prev.length === 0 || /\s$/.test(prev) ? '' : ' ';
+      const next = `${prev}${separator}${token}`;
+      return next.slice(0, storeConfig.limits.maxFiadoSummaryTemplateLength);
+    });
+    setFiadoSettingsError(null);
+  };
+
+  const handleResetFiadoDefaults = () => {
+    setFiadoPresetsInput(
+      formatPaymentPresetsInput(FALLBACK_STORE_CONFIG.presets.paymentPresets)
+    );
+    setFiadoTemplateInput(FALLBACK_STORE_CONFIG.fiado.summaryTemplate);
+    setFiadoSettingsError(null);
+  };
+
+  const handleSaveFiadoSettings = async (event: FormEvent) => {
+    event.preventDefault();
+    if (fiadoSettingsSubmittingRef.current) {
+      return;
+    }
+
+    setFiadoSettingsError(null);
+
+    if (!activeOperator) {
+      setFiadoSettingsError(
+        'Active su PIN de operador antes de modificar los ajustes de fiado.'
+      );
+      onRequestOperatorPin(
+        'Ingrese su PIN de operador para guardar la configuración de Fiado vecinos.'
+      );
+      return;
+    }
+
+    const parsedPresets = parsePaymentPresetsInput(
+      fiadoPresetsInput,
+      storeConfig.limits.maxFiadoPaymentPresets,
+      storeConfig.limits.maxClpAmount
+    );
+    if (!parsedPresets.ok) {
+      setFiadoSettingsError(parsedPresets.error);
+      return;
+    }
+
+    const trimmedTemplate = fiadoTemplateInput.trim();
+    if (trimmedTemplate === '') {
+      setFiadoSettingsError(
+        'Ingrese el mensaje que se copiará al portapapeles en Fiado vecinos.'
+      );
+      return;
+    }
+    if (
+      trimmedTemplate.length > storeConfig.limits.maxFiadoSummaryTemplateLength
+    ) {
+      setFiadoSettingsError(
+        `El mensaje no puede superar los ${storeConfig.limits.maxFiadoSummaryTemplateLength} caracteres.`
+      );
+      return;
+    }
+
+    fiadoSettingsSubmittingRef.current = true;
+    setIsSavingFiadoSettings(true);
+
+    try {
+      const updatedConfig = await updateStoreSettings({
+        operatorId: activeOperator.id,
+        fiadoPaymentPresets: parsedPresets.values,
+        fiadoSummaryTemplate: trimmedTemplate,
+      });
+      setStoreConfig(updatedConfig);
+      toastSuccess(
+        'Ajustes de fiado guardados',
+        `Montos rápidos: ${updatedConfig.presets.paymentPresets.map(formatClp).join(' · ')}`
+      );
+    } catch (error) {
+      console.error('Error al guardar ajustes de fiado:', error);
+      setFiadoSettingsError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudieron guardar los ajustes de Fiado vecinos.'
+      );
+    } finally {
+      fiadoSettingsSubmittingRef.current = false;
+      setIsSavingFiadoSettings(false);
+    }
+  };
+
   return (
-    <div className="reports-stack">
-      {!activeOperator && (
-        <div className="operator-gate-banner" role="status">
-          <span>
-            Active su PIN de operador para agregar personas, cambiar claves PIN
-            o desactivar operadores antiguos.
-          </span>
-          <button
-            type="button"
-            className="btn btn--warning btn--sm"
-            onClick={() =>
-              onRequestOperatorPin(
-                'Ingrese su PIN de operador para administrar la configuración.'
-              )
-            }
-          >
-            Ingresar PIN ahora
-          </button>
+    <>
+      <div className="sheet-band" aria-label="Datos y umbrales del almacén">
+        <div className="sheet-section-header sheet-section-header--tight">
+          <div>
+            <h3 className="panel-heading">Datos y umbrales del almacén</h3>
+            <p className="panel-subtitle">
+              Personalice el nombre visible del local y los avisos de stock bajo
+              por defecto para productos sin mínimo propio.
+            </p>
+          </div>
+          {storeConfig.updatedAt && (
+            <span className="pill pill--neutral tabular-nums">
+              Último cambio: {formatChileShortDateTime(storeConfig.updatedAt)}
+              {storeConfig.updatedByOperatorName
+                ? ` · ${storeConfig.updatedByOperatorName}`
+                : ''}
+            </span>
+          )}
         </div>
+
+        <form
+          className="form-stack"
+          onSubmit={(event) => void handleSaveStoreSettings(event)}
+        >
+          <div className="form-grid-2">
+            <div className="field">
+              <label htmlFor="settings-store-name" className="field-label">
+                Nombre del almacén
+              </label>
+              <input
+                id="settings-store-name"
+                type="text"
+                className="input"
+                maxLength={80}
+                value={storeNameInput}
+                onChange={(event) => {
+                  setStoreNameInput(event.target.value);
+                  setStoreSettingsError(null);
+                }}
+                disabled={isSavingStoreSettings}
+                required
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="settings-store-subtitle" className="field-label">
+                Subtítulo o lema corto
+              </label>
+              <input
+                id="settings-store-subtitle"
+                type="text"
+                className="input"
+                maxLength={100}
+                value={storeSubtitleInput}
+                onChange={(event) => {
+                  setStoreSubtitleInput(event.target.value);
+                  setStoreSettingsError(null);
+                }}
+                disabled={isSavingStoreSettings}
+                required
+              />
+            </div>
+          </div>
+
+          <div className="form-grid-2">
+            <div className="field">
+              <label htmlFor="settings-low-stock-unit" className="field-label">
+                Aviso stock bajo por defecto (unidades / atados)
+              </label>
+              <input
+                id="settings-low-stock-unit"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                className="input input--numeric"
+                value={lowStockUnitInput}
+                onChange={(event) => {
+                  setLowStockUnitInput(
+                    event.target.value.replace(/[^\d]/g, '').slice(0, 6)
+                  );
+                  setStoreSettingsError(null);
+                }}
+                disabled={isSavingStoreSettings}
+                required
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="settings-low-stock-kg" className="field-label">
+                Aviso stock bajo por defecto (productos por peso, en kg)
+              </label>
+              <input
+                id="settings-low-stock-kg"
+                type="text"
+                inputMode="decimal"
+                maxLength={8}
+                className="input input--numeric"
+                value={lowStockKgInput}
+                onChange={(event) => {
+                  setLowStockKgInput(event.target.value);
+                  setStoreSettingsError(null);
+                }}
+                placeholder="Ej: 2 o 1,5"
+                disabled={isSavingStoreSettings}
+                required
+              />
+            </div>
+          </div>
+
+          {storeSettingsError && (
+            <div className="alert alert--error alert--no-top" role="alert">
+              {storeSettingsError}
+            </div>
+          )}
+
+          <div className="inventory-form-actions">
+            <button
+              type="submit"
+              className="btn btn--primary"
+              disabled={isSavingStoreSettings}
+            >
+              {isSavingStoreSettings
+                ? 'Guardando ajustes…'
+                : 'Guardar datos del almacén'}
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div className="sheet-band" aria-label="Configuración de Fiado vecinos">
+        <div className="sheet-section-header sheet-section-header--tight">
+          <div>
+            <h3 className="panel-heading">Libreta de fiado (Fiado vecinos)</h3>
+            <p className="panel-subtitle">
+              Personalice los montos rápidos al registrar abonos y el mensaje
+              que se copia al compartir el saldo con un vecino.
+            </p>
+          </div>
+        </div>
+
+        <form
+          className="form-stack"
+          onSubmit={(event) => void handleSaveFiadoSettings(event)}
+        >
+          <div className="field">
+            <label
+              htmlFor="settings-fiado-payment-presets"
+              className="field-label"
+            >
+              Montos rápidos de abono (CLP, separados por coma)
+            </label>
+            <input
+              id="settings-fiado-payment-presets"
+              type="text"
+              className="input"
+              value={fiadoPresetsInput}
+              onChange={(event) => {
+                setFiadoPresetsInput(event.target.value);
+                setFiadoSettingsError(null);
+              }}
+              placeholder="Ej: 1000, 2000, 5000, 10000, 20000"
+              disabled={isSavingFiadoSettings}
+              required
+            />
+            {parsedFiadoPresetsPreview.ok ? (
+              <div className="preset-row" aria-label="Vista previa de montos rápidos">
+                {parsedFiadoPresetsPreview.values.map((amount) => (
+                  <span key={amount} className="pill pill--neutral tabular-nums">
+                    {formatClp(amount)}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <span className="field-hint">
+                Hasta {storeConfig.limits.maxFiadoPaymentPresets} montos enteros
+                positivos en CLP.
+              </span>
+            )}
+          </div>
+
+          <div className="field">
+            <label
+              htmlFor="settings-fiado-summary-template"
+              className="field-label"
+            >
+              Plantilla al presionar &ldquo;Copiar saldo&rdquo;
+            </label>
+            <input
+              id="settings-fiado-summary-template"
+              type="text"
+              className="input"
+              maxLength={storeConfig.limits.maxFiadoSummaryTemplateLength}
+              value={fiadoTemplateInput}
+              onChange={(event) => {
+                setFiadoTemplateInput(event.target.value);
+                setFiadoSettingsError(null);
+              }}
+              disabled={isSavingFiadoSettings}
+              required
+            />
+            <div className="preset-row">
+              {FIADO_TEMPLATE_TOKENS.map((token) => (
+                <button
+                  key={token}
+                  type="button"
+                  className="chip-btn chip-btn--sm"
+                  onClick={() => handleInsertFiadoToken(token)}
+                  disabled={isSavingFiadoSettings}
+                >
+                  + {token}
+                </button>
+              ))}
+            </div>
+            <div className="balance-preview" aria-live="polite">
+              <div className="balance-preview-row">
+                <span>Vista previa del mensaje:</span>
+              </div>
+              <p className="field-hint">{fiadoTemplatePreview}</p>
+            </div>
+          </div>
+
+          {fiadoSettingsError && (
+            <div className="alert alert--error alert--no-top" role="alert">
+              {fiadoSettingsError}
+            </div>
+          )}
+
+          <div className="inventory-form-actions">
+            <button
+              type="submit"
+              className="btn btn--primary"
+              disabled={isSavingFiadoSettings}
+            >
+              {isSavingFiadoSettings
+                ? 'Guardando ajustes…'
+                : 'Guardar ajustes de fiado'}
+            </button>
+            <button
+              type="button"
+              className="btn btn--secondary"
+              onClick={handleResetFiadoDefaults}
+              disabled={isSavingFiadoSettings}
+            >
+              Restablecer valores base
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div className="sheet-band" aria-label="Apariencia del almacén">
+        <div className="sheet-section-header sheet-section-header--tight">
+          <div>
+            <h3 className="panel-heading">Apariencia del almacén</h3>
+            <p className="panel-subtitle">
+              Preferencias visuales guardadas solo en este equipo. No requiere
+              PIN.
+            </p>
+          </div>
+        </div>
+
+        <label className="preference-toggle-row">
+          <div className="preference-toggle-copy">
+            <strong>Foto de fondo del almacén</strong>
+            <span className="field-hint">
+              {storeBgAvailable
+                ? 'Muestra la fotografía del almacén detrás de las tarjetas con un velo cálido que mantiene alto contraste.'
+                : 'No se encontró la imagen local (store-bg.jpg). Se usa el fondo crema limpio automáticamente.'}
+            </span>
+          </div>
+          <span className="preference-switch-wrap">
+            <input
+              type="checkbox"
+              className="preference-checkbox"
+              checked={storeBgEnabled}
+              onChange={(event) => onToggleStoreBg(event.target.checked)}
+            />
+            <span className="preference-switch-label">
+              {storeBgEnabled ? 'Activada' : 'Desactivada'}
+            </span>
+          </span>
+        </label>
+      </div>
+
+      {!activeOperator && (
+        <OperatorGateBanner
+          flush
+          message="Active su PIN de operador para agregar personas, cambiar claves PIN o desactivar operadores antiguos."
+          buttonLabel="Ingresar PIN ahora"
+          onRequestPin={() =>
+            onRequestOperatorPin(
+              'Ingrese su PIN de operador para administrar la configuración.'
+            )
+          }
+        />
       )}
 
-      <section className="panel">
-        <div className="reports-section-header">
+      <div className="sheet-band sheet-band--flush">
+        <div className="sheet-header sheet-header--compact">
           <div>
             <h3 className="panel-heading">Operadores y claves PIN</h3>
             <p className="panel-subtitle">
@@ -424,25 +1089,32 @@ export function SettingsPanel({
           </div>
         </div>
 
-        {feedbackError && (
-          <div className="alert alert--error" role="alert">
-            {feedbackError}
-          </div>
-        )}
-
-        {loadError && (
-          <div className="alert alert--error" role="alert">
-            {loadError}
+        {(feedbackError || loadError) && (
+          <div className="sheet-alert-wrap">
+            {feedbackError && (
+              <div className="alert alert--error" role="alert">
+                {feedbackError}
+              </div>
+            )}
+            {loadError && (
+              <div className="alert alert--error" role="alert">
+                {loadError}
+              </div>
+            )}
           </div>
         )}
 
         {isLoading && operators.length === 0 ? (
-          <p className="empty-inline">Cargando operadores…</p>
+          <div className="sheet-band">
+            <p className="empty-inline">Cargando operadores…</p>
+          </div>
         ) : operators.length === 0 ? (
-          <p className="empty-inline">No se encontraron operadores.</p>
+          <div className="sheet-band">
+            <p className="empty-inline">No se encontraron operadores.</p>
+          </div>
         ) : (
-          <div className="table-scroll">
-            <table className="catalog-table">
+          <div className="table-flush">
+            <table className="catalog-table catalog-table--compact">
               <thead>
                 <tr>
                   <th>Nombre</th>
@@ -502,7 +1174,7 @@ export function SettingsPanel({
                           {operator.active ? (
                             <button
                               type="button"
-                              className="btn btn--danger-outline btn--sm"
+                              className="btn btn--ghost btn--sm"
                               onClick={() =>
                                 handleRequestStatusChange(operator, false)
                               }
@@ -526,6 +1198,19 @@ export function SettingsPanel({
                               Reactivar
                             </button>
                           )}
+                          <button
+                            type="button"
+                            className="btn btn--danger-outline btn--sm"
+                            onClick={() => handleRequestDeleteOperator(operator)}
+                            disabled={isLastActive}
+                            title={
+                              isLastActive
+                                ? 'No se puede eliminar al último operador activo.'
+                                : 'Eliminar este operador'
+                            }
+                          >
+                            Eliminar
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -535,7 +1220,7 @@ export function SettingsPanel({
             </table>
           </div>
         )}
-      </section>
+      </div>
 
       {modalMode !== null && (
         <div
@@ -614,13 +1299,13 @@ export function SettingsPanel({
                     type="password"
                     inputMode="numeric"
                     autoComplete="new-password"
-                    maxLength={PIN_LENGTH}
+                    maxLength={pinLength}
                     className="input input--numeric pin-input"
                     value={formPin}
                     onChange={(event) => {
                       const digitsOnly = event.target.value
                         .replace(/[^\d]/g, '')
-                        .slice(0, PIN_LENGTH);
+                        .slice(0, pinLength);
                       setFormPin(digitsOnly);
                       setModalError(null);
                     }}
@@ -644,13 +1329,13 @@ export function SettingsPanel({
                     type="password"
                     inputMode="numeric"
                     autoComplete="new-password"
-                    maxLength={PIN_LENGTH}
+                    maxLength={pinLength}
                     className="input input--numeric pin-input"
                     value={formPinConfirm}
                     onChange={(event) => {
                       const digitsOnly = event.target.value
                         .replace(/[^\d]/g, '')
-                        .slice(0, PIN_LENGTH);
+                        .slice(0, pinLength);
                       setFormPinConfirm(digitsOnly);
                       setModalError(null);
                     }}
@@ -721,6 +1406,27 @@ export function SettingsPanel({
           }
         }}
       />
-    </div>
+
+      <ConfirmModal
+        open={pendingDeleteOperator !== null}
+        title="Eliminar operador"
+        message={
+          pendingDeleteOperator
+            ? pendingDeleteOperator.id === activeOperator?.id
+              ? `¿Seguro que desea eliminar a "${pendingDeleteOperator.name}"? Es el operador en turno; se cerrará su sesión y deberá ingresar con otro operador activo. Sus registros históricos permanecerán intactos.`
+              : `¿Seguro que desea eliminar a "${pendingDeleteOperator.name}"? Ya no aparecerá en la lista de operadores ni podrá iniciar turno (sus registros históricos permanecerán intactos).`
+            : ''
+        }
+        confirmLabel="Sí, eliminar"
+        tone="danger"
+        busy={isDeletingOperator}
+        onConfirm={() => void handleConfirmDeleteOperator()}
+        onCancel={() => {
+          if (!isDeletingOperator) {
+            setPendingDeleteOperator(null);
+          }
+        }}
+      />
+    </>
   );
 }

@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
+import { useAppConfig } from '../context/AppConfigContext';
 import type { FiadoCustomer, FiadoCustomerPayload } from '../types/domain';
 import { formatClp, parseDigitsToInt } from '../utils/format';
 import { useModalDialog } from '../utils/useModalDialog';
+
+export type FiadoCustomerFormValues = Omit<FiadoCustomerPayload, 'operatorId'>;
 
 interface FiadoCustomerModalProps {
   open: boolean;
   editingCustomer: FiadoCustomer | null;
   onSave: (
-    payload: FiadoCustomerPayload,
+    payload: FiadoCustomerFormValues,
     editingId: number | null
   ) => Promise<void>;
   onClose: () => void;
@@ -19,6 +22,7 @@ export function FiadoCustomerModal({
   onSave,
   onClose,
 }: FiadoCustomerModalProps) {
+  const { config: storeConfig } = useAppConfig();
   const [name, setName] = useState('');
   const [nicknameOrNote, setNicknameOrNote] = useState('');
   const [phone, setPhone] = useState('');
@@ -30,9 +34,21 @@ export function FiadoCustomerModal({
   const submittingRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevEditingIdRef = useRef<number | null>(null);
 
+  // Reset form ONLY when modal opens (false -> true) or switches neighbor ID,
+  // preventing background refreshes from wiping operator input.
   useEffect(() => {
-    if (!open) {
+    const currentId = editingCustomer?.id ?? null;
+    const justOpened = open && !wasOpenRef.current;
+    const switchedTarget =
+      open && wasOpenRef.current && prevEditingIdRef.current !== currentId;
+
+    wasOpenRef.current = open;
+    prevEditingIdRef.current = currentId;
+
+    if (!justOpened && !switchedTarget) {
       return;
     }
 
@@ -73,6 +89,7 @@ export function FiadoCustomerModal({
 
   const parsedCreditLimit =
     creditLimitInput.trim() === '' ? null : parseDigitsToInt(creditLimitInput);
+  const maxClpDigits = String(storeConfig.limits.maxClpAmount).length;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -88,10 +105,12 @@ export function FiadoCustomerModal({
 
     if (
       creditLimitInput.trim() !== '' &&
-      (parsedCreditLimit === null || parsedCreditLimit <= 0)
+      (parsedCreditLimit === null ||
+        parsedCreditLimit <= 0 ||
+        parsedCreditLimit > storeConfig.limits.maxClpAmount)
     ) {
       setErrorMessage(
-        'El tope referencial debe ser un número entero mayor a $0 o quedar vacío.'
+        `El tope referencial debe estar entre $1 y ${formatClp(storeConfig.limits.maxClpAmount)}, o quedar vacío.`
       );
       return;
     }
@@ -179,7 +198,7 @@ export function FiadoCustomerModal({
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="Ej: Sra. Rosa González"
-              maxLength={120}
+              maxLength={storeConfig.limits.maxCustomerNameLength}
               required
               disabled={isSaving}
             />
@@ -196,7 +215,7 @@ export function FiadoCustomerModal({
               value={nicknameOrNote}
               onChange={(event) => setNicknameOrNote(event.target.value)}
               placeholder="Ej: Casa esquina pasaje 3, paga los viernes"
-              maxLength={200}
+              maxLength={storeConfig.limits.maxCustomerNoteLength}
               disabled={isSaving}
             />
           </div>
@@ -213,7 +232,7 @@ export function FiadoCustomerModal({
                 value={phone}
                 onChange={(event) => setPhone(event.target.value)}
                 placeholder="Ej: +56 9 8765 4321"
-                maxLength={40}
+                maxLength={storeConfig.limits.maxCustomerPhoneLength}
                 disabled={isSaving}
               />
             </div>
@@ -226,10 +245,15 @@ export function FiadoCustomerModal({
                 id="fiado-customer-limit"
                 type="text"
                 inputMode="numeric"
+                maxLength={maxClpDigits}
                 className="input input--numeric"
                 value={creditLimitInput}
                 onChange={(event) =>
-                  setCreditLimitInput(event.target.value.replace(/[^\d]/g, ''))
+                  setCreditLimitInput(
+                    event.target.value
+                      .replace(/[^\d]/g, '')
+                      .slice(0, maxClpDigits)
+                  )
                 }
                 placeholder="Ej: 25000"
                 disabled={isSaving}

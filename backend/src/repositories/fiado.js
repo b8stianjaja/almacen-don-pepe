@@ -2,11 +2,17 @@ import { withImmediateTransaction } from '../db.js';
 import { HttpError } from '../utils/http.js';
 import {
   computeStoreCalendarDaysBetween,
+  getStoreCalendarDayUtcMs,
   normalizeSearchText,
 } from '../utils/validation.js';
 import { assertActiveOperator } from './operators.js';
 
-function computeCustomerMetrics(entriesAsc, creditLimitClp, referenceDate) {
+function computeCustomerMetrics(
+  entriesAsc,
+  creditLimitClp,
+  referenceDate,
+  precomputedRefDayUtcMs = null
+) {
   let currentBalanceClp = 0;
   let lastPaymentAt = null;
   let lastActivityAt = null;
@@ -41,15 +47,30 @@ function computeCustomerMetrics(entriesAsc, creditLimitClp, referenceDate) {
     }
   }
 
+  const refDayUtcMs =
+    precomputedRefDayUtcMs !== null
+      ? precomputedRefDayUtcMs
+      : getStoreCalendarDayUtcMs(referenceDate);
+
   const daysSinceLastPayment =
     lastPaymentAt === null
       ? null
-      : computeStoreCalendarDaysBetween(lastPaymentAt, referenceDate);
+      : computeStoreCalendarDaysBetween(
+          lastPaymentAt,
+          referenceDate,
+          undefined,
+          refDayUtcMs
+        );
 
   const daysUnpaid =
     oldestUnpaidAt === null
       ? 0
-      : computeStoreCalendarDaysBetween(oldestUnpaidAt, referenceDate);
+      : computeStoreCalendarDaysBetween(
+          oldestUnpaidAt,
+          referenceDate,
+          undefined,
+          refDayUtcMs
+        );
 
   const overCreditLimit =
     creditLimitClp !== null && currentBalanceClp > creditLimitClp;
@@ -66,13 +87,19 @@ function computeCustomerMetrics(entriesAsc, creditLimitClp, referenceDate) {
   };
 }
 
-function mapCustomerRow(row, entriesAsc, referenceDate) {
+function mapCustomerRow(
+  row,
+  entriesAsc,
+  referenceDate,
+  precomputedRefDayUtcMs = null
+) {
   const creditLimitClp =
     row.credit_limit_clp === null ? null : Number(row.credit_limit_clp);
   const metrics = computeCustomerMetrics(
     entriesAsc,
     creditLimitClp,
-    referenceDate
+    referenceDate,
+    precomputedRefDayUtcMs
   );
 
   return {
@@ -88,7 +115,7 @@ function mapCustomerRow(row, entriesAsc, referenceDate) {
   };
 }
 
-function mapLedgerRow(row, runningBalanceClp) {
+function mapLedgerRow(row, runningBalanceClp, saleItems = []) {
   return {
     id: Number(row.id),
     customerId: Number(row.customer_id),
@@ -106,6 +133,7 @@ function mapLedgerRow(row, runningBalanceClp) {
               row.sale_quantity === null ? null : Number(row.sale_quantity),
             grams: row.sale_grams === null ? null : Number(row.sale_grams),
           },
+    saleItems,
     operatorId: Number(row.operator_id),
     operatorName: String(row.operator_name),
     note: row.note === null ? null : String(row.note),
@@ -120,7 +148,9 @@ export function listFiadoCustomers(
   db,
   { query = '', includeInactive = false, referenceDate = new Date() } = {}
 ) {
-  const whereClause = includeInactive ? '' : 'WHERE active = 1';
+  const whereClause = includeInactive
+    ? 'WHERE deleted_at IS NULL'
+    : 'WHERE deleted_at IS NULL AND active = 1';
 
   const customerRows = db
     .prepare(
@@ -144,17 +174,23 @@ export function listFiadoCustomers(
     return [];
   }
 
+  const ledgerWhereClause = includeInactive
+    ? 'WHERE fc.deleted_at IS NULL'
+    : 'WHERE fc.deleted_at IS NULL AND fc.active = 1';
+
   const ledgerRows = db
     .prepare(
       `
       SELECT
-        id,
-        customer_id,
-        entry_type,
-        amount_clp,
-        created_at
-      FROM fiado_ledger
-      ORDER BY created_at ASC, id ASC
+        fl.id,
+        fl.customer_id,
+        fl.entry_type,
+        fl.amount_clp,
+        fl.created_at
+      FROM fiado_ledger fl
+      INNER JOIN fiado_customers fc ON fc.id = fl.customer_id
+      ${ledgerWhereClause}
+      ORDER BY fl.customer_id ASC, fl.created_at ASC, fl.id ASC
       `
     )
     .all();
@@ -170,11 +206,14 @@ export function listFiadoCustomers(
     list.push(ledgerRow);
   }
 
+  const refDayUtcMs = getStoreCalendarDayUtcMs(referenceDate);
+
   let customers = customerRows.map((row) =>
     mapCustomerRow(
       row,
       entriesByCustomer.get(Number(row.id)) ?? [],
-      referenceDate
+      referenceDate,
+      refDayUtcMs
     )
   );
 
@@ -227,7 +266,7 @@ export function getFiadoCustomerById(
         active,
         created_at
       FROM fiado_customers
-      WHERE id = ?
+      WHERE id = ? AND deleted_at IS NULL
       `
     )
     .get(customerId);
@@ -251,12 +290,14 @@ export function getFiadoCustomerById(
 }
 
 /**
- * Creates a new trusted neighbor in fiado_customers.
+ * Creates a new trusted neighbor in fiado_customers. Requires an active operator PIN.
  */
 export function createFiadoCustomer(db, input) {
   const now = new Date().toISOString();
 
   return withImmediateTransaction(db, () => {
+    const operator = assertActiveOperator(db, input.operatorId);
+
     const result = db
       .prepare(
         `
@@ -279,17 +320,27 @@ export function createFiadoCustomer(db, input) {
         now
       );
 
-    return getFiadoCustomerById(db, Number(result.lastInsertRowid));
+    const newId = Number(result.lastInsertRowid);
+    console.log(
+      `[fiado] Created neighbor #${newId} ("${input.name}") by operator #${operator.id} at ${now}`
+    );
+
+    return getFiadoCustomerById(db, newId);
   });
 }
 
 /**
- * Updates a neighbor's profile fields without affecting immutable ledger rows.
+ * Updates a neighbor's profile fields without affecting immutable ledger rows. Requires an active operator.
  */
 export function updateFiadoCustomer(db, customerId, input) {
+  const now = new Date().toISOString();
+
   return withImmediateTransaction(db, () => {
+    const operator = assertActiveOperator(db, input.operatorId);
     const existing = db
-      .prepare('SELECT id FROM fiado_customers WHERE id = ?')
+      .prepare(
+        'SELECT id, name FROM fiado_customers WHERE id = ? AND deleted_at IS NULL'
+      )
       .get(customerId);
     if (!existing) {
       throw new HttpError(404, 'Vecino no encontrado.');
@@ -304,7 +355,7 @@ export function updateFiadoCustomer(db, customerId, input) {
         phone = ?,
         credit_limit_clp = ?,
         active = ?
-      WHERE id = ?
+      WHERE id = ? AND deleted_at IS NULL
       `
     ).run(
       input.name,
@@ -315,25 +366,8 @@ export function updateFiadoCustomer(db, customerId, input) {
       customerId
     );
 
-    return getFiadoCustomerById(db, customerId);
-  });
-}
-
-/**
- * Activates or deactivates a fiado neighbor.
- */
-export function updateFiadoCustomerStatus(db, customerId, { active }) {
-  return withImmediateTransaction(db, () => {
-    const existing = db
-      .prepare('SELECT id FROM fiado_customers WHERE id = ?')
-      .get(customerId);
-    if (!existing) {
-      throw new HttpError(404, 'Vecino no encontrado.');
-    }
-
-    db.prepare('UPDATE fiado_customers SET active = ? WHERE id = ?').run(
-      active,
-      customerId
+    console.log(
+      `[fiado] Updated neighbor #${customerId} ("${input.name}") by operator #${operator.id} at ${now}`
     );
 
     return getFiadoCustomerById(db, customerId);
@@ -341,12 +375,53 @@ export function updateFiadoCustomerStatus(db, customerId, { active }) {
 }
 
 /**
- * Deletes a fiado neighbor only if they have zero historical ledger rows.
+ * Activates or deactivates a fiado neighbor. Requires an active operator.
  */
-export function deleteFiadoCustomer(db, customerId) {
+export function updateFiadoCustomerStatus(
+  db,
+  customerId,
+  { active, operatorId }
+) {
+  const now = new Date().toISOString();
+
   return withImmediateTransaction(db, () => {
+    const operator = assertActiveOperator(db, operatorId);
     const existing = db
-      .prepare('SELECT id FROM fiado_customers WHERE id = ?')
+      .prepare(
+        'SELECT id, name FROM fiado_customers WHERE id = ? AND deleted_at IS NULL'
+      )
+      .get(customerId);
+    if (!existing) {
+      throw new HttpError(404, 'Vecino no encontrado.');
+    }
+
+    db.prepare(
+      'UPDATE fiado_customers SET active = ? WHERE id = ? AND deleted_at IS NULL'
+    ).run(active, customerId);
+
+    console.log(
+      `[fiado] Set neighbor #${customerId} ("${existing.name}") active=${active === 1} by operator #${operator.id} at ${now}`
+    );
+
+    return getFiadoCustomerById(db, customerId);
+  });
+}
+
+/**
+ * Removes a fiado neighbor from the directory.
+ * - If they have zero ledger rows, hard-deletes the record.
+ * - If they have historical ledger rows, soft-deletes the neighbor (`deleted_at`, `active = 0`)
+ *   so the append-only fiado_ledger remains 100% untouched.
+ */
+export function deleteFiadoCustomer(db, customerId, { operatorId }) {
+  const now = new Date().toISOString();
+
+  return withImmediateTransaction(db, () => {
+    const operator = assertActiveOperator(db, operatorId);
+    const existing = db
+      .prepare(
+        'SELECT id, name FROM fiado_customers WHERE id = ? AND deleted_at IS NULL'
+      )
       .get(customerId);
     if (!existing) {
       throw new HttpError(404, 'Vecino no encontrado.');
@@ -359,14 +434,25 @@ export function deleteFiadoCustomer(db, customerId) {
       .get(customerId);
 
     if (Number(ledgerCountRow?.count ?? 0) > 0) {
-      throw new HttpError(
-        409,
-        'Este vecino ya tiene movimientos en su libreta; desactívelo en lugar de eliminarlo para conservar el historial inmutable.'
+      db.prepare(
+        `
+        UPDATE fiado_customers
+        SET active = 0, deleted_at = ?, deleted_by_operator_id = ?
+        WHERE id = ?
+        `
+      ).run(now, operator.id, customerId);
+
+      console.log(
+        `[fiado] Archived neighbor #${customerId} ("${existing.name}") with immutable ledger intact by operator #${operator.id} at ${now}`
       );
+      return { deletedId: customerId, mode: 'archived' };
     }
 
     db.prepare('DELETE FROM fiado_customers WHERE id = ?').run(customerId);
-    return { deletedId: customerId };
+    console.log(
+      `[fiado] Deleted neighbor #${customerId} ("${existing.name}") by operator #${operator.id} at ${now}`
+    );
+    return { deletedId: customerId, mode: 'deleted' };
   });
 }
 
@@ -390,7 +476,7 @@ export function getFiadoCustomerLedger(
         active,
         created_at
       FROM fiado_customers
-      WHERE id = ?
+      WHERE id = ? AND deleted_at IS NULL
       `
     )
     .get(customerId);
@@ -425,12 +511,52 @@ export function getFiadoCustomerLedger(
     )
     .all(customerId);
 
+  const linkedSalesRows = db
+    .prepare(
+      `
+      SELECT
+        sl.id,
+        sl.fiado_ledger_id,
+        sl.product_id,
+        sl.product_name_snapshot,
+        sl.pricing_mode,
+        sl.quantity,
+        sl.grams,
+        sl.total_clp
+      FROM sales_log sl
+      INNER JOIN fiado_ledger fl ON fl.id = sl.fiado_ledger_id
+      WHERE fl.customer_id = ?
+      ORDER BY sl.fiado_ledger_id ASC, sl.id ASC
+      `
+    )
+    .all(customerId);
+
+  const saleItemsByLedgerId = new Map();
+  for (const sRow of linkedSalesRows) {
+    const ledgerId = Number(sRow.fiado_ledger_id);
+    let items = saleItemsByLedgerId.get(ledgerId);
+    if (!items) {
+      items = [];
+      saleItemsByLedgerId.set(ledgerId, items);
+    }
+    items.push({
+      id: Number(sRow.id),
+      isMisc: sRow.product_id === null || sRow.product_id === undefined,
+      productName: String(sRow.product_name_snapshot),
+      pricingMode: String(sRow.pricing_mode),
+      quantity: sRow.quantity === null ? null : Number(sRow.quantity),
+      grams: sRow.grams === null ? null : Number(sRow.grams),
+      totalClp: Number(sRow.total_clp),
+    });
+  }
+
   const customer = mapCustomerRow(customerRow, rowsAsc, referenceDate);
 
   let runningBalance = 0;
   const entriesChronological = rowsAsc.map((row) => {
     runningBalance += Number(row.amount_clp);
-    return mapLedgerRow(row, runningBalance);
+    const items = saleItemsByLedgerId.get(Number(row.id)) ?? [];
+    return mapLedgerRow(row, runningBalance, items);
   });
 
   return {
@@ -452,7 +578,9 @@ export function createFiadoEntry(
     const operator = assertActiveOperator(db, operatorId);
 
     const customerRow = db
-      .prepare('SELECT id, name FROM fiado_customers WHERE id = ?')
+      .prepare(
+        'SELECT id, name FROM fiado_customers WHERE id = ? AND deleted_at IS NULL'
+      )
       .get(customerId);
     if (!customerRow) {
       throw new HttpError(404, 'El vecino seleccionado no existe.');

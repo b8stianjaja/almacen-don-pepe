@@ -3,6 +3,8 @@ export type ProductCategory =
   | 'verduras'
   | 'frutas'
   | 'pan'
+  | 'bebidas'
+  | 'confites'
   | 'otros';
 
 export type PricingMode = 'unit' | 'weight_g' | 'bundle' | 'pan';
@@ -49,6 +51,13 @@ export interface Product {
   costClp: number;
   stockAmount: number;
   minStockAmount: number | null;
+  supplierName: string | null;
+  brand?: string | null;
+  formatLabel?: string | null;
+  productGroup?: string | null;
+  defaultPackSize: number | null;
+  imageFilename?: string | null;
+  imageUrl?: string | null;
   quickAccess: boolean;
   active: boolean;
   updatedByOperatorId: number | null;
@@ -64,6 +73,11 @@ export interface ProductPayload {
   salePriceClp: number;
   costClp: number;
   minStockAmount?: number | null;
+  supplierName?: string | null;
+  brand?: string | null;
+  formatLabel?: string | null;
+  productGroup?: string | null;
+  defaultPackSize?: number | null;
   quickAccess: boolean;
   active: boolean;
   operatorId?: number | null;
@@ -86,6 +100,7 @@ export interface SaleRecord {
   operatorName: string | null;
   fiadoCustomerId: number | null;
   fiadoCustomerName: string | null;
+  checkoutId?: string | null;
   soldAt: string;
 }
 
@@ -94,34 +109,13 @@ export interface RecentSalesResponse {
   timeZone: string;
   today: {
     salesCount: number;
+    checkoutCount?: number;
     totalClp: number;
     cashTotalClp: number;
     fiadoTotalClp: number;
   };
   sales: SaleRecord[];
 }
-
-export interface CreateCatalogSalePayload {
-  isMisc?: false;
-  operatorId: number;
-  productId: number;
-  paymentMethod: PaymentMethod;
-  customerId?: number | null;
-  quantity?: number;
-  grams?: number;
-  requestedClp?: number;
-}
-
-export interface CreateMiscSalePayload {
-  isMisc: true;
-  operatorId: number;
-  amountClp: number;
-  miscDescription?: string | null;
-  paymentMethod: PaymentMethod;
-  customerId?: number | null;
-}
-
-export type CreateSalePayload = CreateCatalogSalePayload | CreateMiscSalePayload;
 
 export interface CheckoutCatalogItemPayload {
   isMisc?: false;
@@ -182,6 +176,7 @@ export interface FiadoCustomer {
 }
 
 export interface FiadoCustomerPayload {
+  operatorId: number;
   name: string;
   nicknameOrNote: string | null;
   phone: string | null;
@@ -196,6 +191,16 @@ export interface FiadoLedgerSaleSummary {
   grams: number | null;
 }
 
+export interface FiadoLedgerSaleItem {
+  id: number;
+  isMisc: boolean;
+  productName: string;
+  pricingMode: PricingMode;
+  quantity: number | null;
+  grams: number | null;
+  totalClp: number;
+}
+
 export interface FiadoLedgerEntry {
   id: number;
   customerId: number;
@@ -204,6 +209,7 @@ export interface FiadoLedgerEntry {
   runningBalanceClp: number;
   saleId: number | null;
   saleSummary: FiadoLedgerSaleSummary | null;
+  saleItems?: FiadoLedgerSaleItem[];
   operatorId: number;
   operatorName: string;
   note: string | null;
@@ -226,13 +232,6 @@ export interface CreateFiadoEntryPayload {
 export interface CreateFiadoEntryResponse {
   entry: FiadoLedgerEntry;
   customer: FiadoCustomer;
-}
-
-export interface CreateSaleResponse {
-  sale: SaleRecord;
-  fiadoEntry: FiadoLedgerEntry | null;
-  customer: FiadoCustomer | null;
-  productStockAmount?: number;
 }
 
 export interface CheckoutResponse {
@@ -280,6 +279,34 @@ export interface CreatePurchaseResponse {
   product: Product;
 }
 
+export interface BatchPurchaseItemPayload {
+  productId: number;
+  packs?: number;
+  unitsPerPack?: number;
+  packCostClp?: number;
+  quantity?: number;
+  grams?: number;
+  totalCostClp?: number;
+  updateProductCost?: boolean;
+  note?: string | null;
+}
+
+export interface CreateBatchPurchasePayload {
+  operatorId: number;
+  sourceType: PurchaseSourceType;
+  supplierName: string | null;
+  note: string | null;
+  updateProductCost?: boolean;
+  items: BatchPurchaseItemPayload[];
+}
+
+export interface CreateBatchPurchaseResponse {
+  purchases: PurchaseRecord[];
+  updatedProducts: Product[];
+  totalCostClp: number;
+  itemCount: number;
+}
+
 export interface MermaRecord {
   id: number;
   productId: number;
@@ -314,6 +341,8 @@ export interface CreateMermaResponse {
 export interface StockAdjustmentRecord {
   id: number;
   productId: number;
+  productName?: string | null;
+  productCategory?: ProductCategory | null;
   pricingMode: PricingMode;
   previousStockAmount: number;
   deltaAmount: number;
@@ -353,6 +382,18 @@ export interface CashCloseRecord {
   closedAt: string;
 }
 
+export interface PostCloseActivitySummary {
+  hasPostCloseMovements: boolean;
+  cashSalesCount: number;
+  cashSalesClp: number;
+  fiadoPaymentsCount: number;
+  fiadoPaymentsClp: number;
+  fiadoChargesCount: number;
+  fiadoChargesClp: number;
+  mermaCount: number;
+  mermaLossClp: number;
+}
+
 export interface CashClosePreviewResponse {
   businessDate: string;
   timeZone: string;
@@ -366,6 +407,7 @@ export interface CashClosePreviewResponse {
   mermaCount: number;
   alreadyClosedToday: boolean;
   existingClose: CashCloseRecord | null;
+  postCloseActivity?: PostCloseActivitySummary | null;
 }
 
 export interface CreateCashClosePayload {
@@ -379,7 +421,109 @@ export interface CreateCashCloseResponse {
   cashClose: CashCloseRecord;
 }
 
-export type AnalyticsDays = 7 | 30;
+export type AnalyticsDays = 7 | 30 | 90 | 365;
+
+export interface PreviousPeriodComparison {
+  startDate: string;
+  endDate: string;
+  hasData: boolean;
+  revenueClp: number;
+  trueMarginClp: number;
+  mermaLossClp: number;
+  checkoutCount: number;
+  averageTicketClp: number;
+  revenueChangePct: number | null;
+  trueMarginChangePct: number | null;
+  mermaChangePct: number | null;
+  checkoutChangePct: number | null;
+}
+
+export interface AnalyticsInsight {
+  tone: 'success' | 'warning' | 'danger' | 'info';
+  title: string;
+  detail: string;
+}
+
+export interface AnalyticsTimelineBucket {
+  key: string;
+  label: string;
+  revenueClp: number;
+  trueMarginClp: number;
+  mermaLossClp: number;
+  salesCount: number;
+}
+
+export interface AnalyticsTimeline {
+  granularity: 'day' | 'week' | 'month';
+  buckets: AnalyticsTimelineBucket[];
+}
+
+export interface WeekdayPatternEntry {
+  weekday: number;
+  label: string;
+  shortLabel: string;
+  daysInSpan: number;
+  activeDays: number;
+  totalRevenueClp: number;
+  avgRevenueClp: number;
+  avgSalesCount: number;
+}
+
+export interface MarginAlertEntry {
+  productId: number;
+  productName: string;
+  brand?: string | null;
+  formatLabel?: string | null;
+  category: ProductCategory;
+  pricingMode: PricingMode;
+  supplierName: string | null;
+  costClp: number;
+  salePriceClp: number;
+  profitClp: number;
+  marginPct: number;
+  severity: 'loss' | 'thin';
+  suggestedPriceClp: number;
+}
+
+export interface MermaCulpritEntry {
+  productId: number;
+  productName: string;
+  brand?: string | null;
+  formatLabel?: string | null;
+  category: ProductCategory;
+  pricingMode: PricingMode;
+  supplierName: string | null;
+  mermaCount: number;
+  totalQuantity: number;
+  totalGrams: number;
+  mermaLossClp: number;
+  mermaRatePct: number | null;
+}
+
+export interface WeeklyDemandEntry {
+  productId: number;
+  productName: string;
+  brand?: string | null;
+  formatLabel?: string | null;
+  category: ProductCategory;
+  pricingMode: PricingMode;
+  supplierName: string | null;
+  stockAmount: number;
+  avgPerWeek: number;
+  suggestedTwiceWeekly: number;
+  estimatedDaysOfStock: number | null;
+  defaultPackSize: number | null;
+  suggestedWeeklyPacks: number | null;
+  revenueClp: number;
+  mermaRatePct: number;
+  highWasteWarning: boolean;
+}
+
+export interface WeeklyDemandGuide {
+  effectiveSpanDays: number;
+  feria: WeeklyDemandEntry[];
+  general: WeeklyDemandEntry[];
+}
 
 export interface CategoryMarginEntry {
   category: ProductCategory;
@@ -422,10 +566,16 @@ export interface MarginTotals {
 export interface TopSellerEntry {
   productId: number;
   productName: string;
+  brand?: string | null;
+  formatLabel?: string | null;
+  productGroup?: string | null;
   category: ProductCategory;
   pricingMode: PricingMode;
   salesCount: number;
   totalRevenueClp: number;
+  trueProfitClp?: number;
+  trueMarginPct?: number | null;
+  hasZeroCostSales?: boolean;
   totalQuantity: number;
   totalGrams: number;
 }
@@ -437,10 +587,82 @@ export interface PeakHourBucket {
   totalClp: number;
 }
 
+export interface PaymentAndTicketSummary {
+  totalRevenueClp: number;
+  cashRevenueClp: number;
+  fiadoRevenueClp: number;
+  cashPct: number | null;
+  fiadoPct: number | null;
+  checkoutCount: number;
+  cashCheckoutCount: number;
+  fiadoCheckoutCount: number;
+  lineItemsCount: number;
+  averageTicketClp: number;
+}
+
+export interface SupplierPerformanceEntry {
+  supplierName: string | null;
+  productCount: number;
+  salesCount: number;
+  unitsSold: number;
+  gramsSold: number;
+  revenueClp: number;
+  costOfGoodsClp: number;
+  mermaCount: number;
+  mermaLossClp: number;
+  grossMarginClp: number;
+  trueMarginClp: number;
+  trueMarginPct: number | null;
+  zeroCostSalesCount: number;
+}
+
+export interface AttributePerformanceEntry {
+  label: string;
+  productCount: number;
+  salesCount: number;
+  unitsSold: number;
+  gramsSold: number;
+  revenueClp: number;
+  costOfGoodsClp: number;
+  mermaCount: number;
+  mermaLossClp: number;
+  grossMarginClp: number;
+  trueMarginClp: number;
+  trueMarginPct: number | null;
+  zeroCostSalesCount: number;
+}
+
+export interface RestockProductEntry {
+  productId: number;
+  productName: string;
+  brand?: string | null;
+  formatLabel?: string | null;
+  productGroup?: string | null;
+  category: ProductCategory;
+  pricingMode: PricingMode;
+  stockAmount: number;
+  effectiveMinStockAmount: number;
+  isDefaultMinStock: boolean;
+  defaultPackSize: number | null;
+  suggestedPacks: number | null;
+  status: 'negative' | 'empty' | 'low';
+}
+
+export interface RestockSupplierGroup {
+  supplierName: string | null;
+  itemCount: number;
+  urgentCount: number;
+  items: RestockProductEntry[];
+}
+
 export interface PriceCreepEntry {
   productId: number;
   productName: string;
+  brand?: string | null;
+  formatLabel?: string | null;
+  productGroup?: string | null;
   category: ProductCategory;
+  supplierName: string | null;
   pricingMode: PricingMode;
   currentSalePriceClp: number | null;
   productActive: boolean;
@@ -483,15 +705,68 @@ export interface FiadoHealthSummary {
   oldestUnpaidNeighbor: FiadoHealthOldestNeighbor | null;
 }
 
+export interface InventoryCashCategoryEntry {
+  category: ProductCategory;
+  productCount: number;
+  stockValueClp: number;
+  retailValueClp: number;
+  sharePct: number | null;
+}
+
+export interface InventoryCashProductEntry {
+  productId: number;
+  productName: string;
+  category: ProductCategory;
+  pricingMode: PricingMode;
+  supplierName: string | null;
+  stockAmount: number;
+  costClp: number;
+  salePriceClp: number;
+  stockValueClp: number;
+  retailValueClp: number;
+  salesCount: number;
+  soldAmount: number;
+  revenueClp: number;
+  turnoverRatio: number;
+  estimatedDaysOfStock: number | null;
+}
+
+export interface InventoryCashSummary {
+  totalStockValueClp: number;
+  totalRetailValueClp: number;
+  productsWithPositiveStockCount: number;
+  positiveStockZeroCostCount: number;
+  byCategory: InventoryCashCategoryEntry[];
+  topTiedUpCash: InventoryCashProductEntry[];
+  slowMovers: InventoryCashProductEntry[];
+  fastMovers: InventoryCashProductEntry[];
+}
+
 export interface StoreAnalyticsResponse {
   days: AnalyticsDays;
   timeZone: string;
   startDate: string;
   endDate: string;
+  effectiveSpanDays?: number;
+  previousPeriod?: PreviousPeriodComparison;
+  insights?: AnalyticsInsight[];
+  timeline?: AnalyticsTimeline;
+  weekdayPattern?: WeekdayPatternEntry[];
+  busiestWeekday?: WeekdayPatternEntry | null;
+  paymentSummary: PaymentAndTicketSummary;
   marginByCategory: CategoryMarginEntry[];
   marginTotals: MarginTotals;
+  marginAlerts?: MarginAlertEntry[];
+  mermaCulprits?: MermaCulpritEntry[];
+  weeklyDemandGuide?: WeeklyDemandGuide;
+  supplierPerformance: SupplierPerformanceEntry[];
+  brandPerformance?: AttributePerformanceEntry[];
+  groupPerformance?: AttributePerformanceEntry[];
+  restockBySupplier: RestockSupplierGroup[];
+  restockTotalProducts: number;
   topSellers: {
     byRevenue: TopSellerEntry[];
+    byProfit?: TopSellerEntry[];
     byUnits: TopSellerEntry[];
     byWeight: TopSellerEntry[];
   };
@@ -499,17 +774,99 @@ export interface StoreAnalyticsResponse {
   busiestHour: PeakHourBucket | null;
   priceCreep: PriceCreepEntry[];
   singlePurchaseProductCount: number;
+  inventoryCash?: InventoryCashSummary;
   fiadoHealth: FiadoHealthSummary;
 }
 
 export interface BackupFileInfo {
   filename: string;
+  kind?: 'manual' | 'auto';
   sizeBytes: number;
   createdAt: string;
+}
+
+export interface StorageHealthStats {
+  dbSizeBytes: number;
+  productsWithImageCount: number;
+  productImagesCount: number;
+  productImagesTotalBytes: number;
+  missingImageFilesCount: number;
+  manualBackupsCount: number;
+  autoBackupsCount: number;
+  latestAutoBackupAt: string | null;
+}
+
+export interface BackupsListResponse {
+  backups: BackupFileInfo[];
+  storage?: StorageHealthStats;
 }
 
 export interface CreateBackupResponse {
   backup: BackupFileInfo;
   operatorId: number;
   operatorName: string;
+}
+
+export interface StoreConfig {
+  store: {
+    name: string;
+    subtitle: string;
+    locale: string;
+    timeZone: string;
+    currencyCode: string;
+  };
+  thresholds: {
+    lowStockUnit: number;
+    lowStockGrams: number;
+  };
+  limits: {
+    maxClpAmount: number;
+    maxCartItems: number;
+    maxLineQuantity: number;
+    maxMiscDescriptionLength: number;
+    maxGrams: number;
+    maxBulkGrams: number;
+    maxBulkQuantity: number;
+    maxBatchPurchaseItems: number;
+    pinLength: number;
+    maxCustomerNameLength: number;
+    maxCustomerNoteLength: number;
+    maxCustomerPhoneLength: number;
+    maxLedgerNoteLength: number;
+    maxFiadoSummaryTemplateLength: number;
+    maxFiadoPaymentPresets: number;
+  };
+  rounding: {
+    minCoinClp: number;
+    roundUpThreshold: number;
+    gramsPerKilo: number;
+  };
+  presets: {
+    gramPresets: number[];
+    reverseClpPresets: number[];
+    billPresets: number[];
+    miscAmountPresets: number[];
+    miscTagPresets: string[];
+    paymentPresets: number[];
+    supplierPresets: string[];
+    productGroupPresets?: string[];
+    formatPresets?: string[];
+    packSizePresets: number[];
+    stockAdjustmentReasons: string[];
+  };
+  fiado: {
+    summaryTemplate: string;
+  };
+  updatedAt: string | null;
+  updatedByOperatorName: string | null;
+}
+
+export interface UpdateStoreSettingsPayload {
+  operatorId: number;
+  storeName?: string;
+  storeSubtitle?: string;
+  lowStockUnit?: number;
+  lowStockGrams?: number;
+  fiadoPaymentPresets?: number[];
+  fiadoSummaryTemplate?: string;
 }

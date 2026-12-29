@@ -7,10 +7,12 @@ import {
   patchFiadoCustomerStatus,
   updateFiadoCustomer,
 } from '../api/fiado';
+import { useAppConfig } from '../context/AppConfigContext';
 import type {
   CreateFiadoEntryPayload,
   FiadoCustomer,
   FiadoCustomerPayload,
+  FiadoEntryType,
   FiadoLedgerEntry,
   Operator,
 } from '../types/domain';
@@ -22,42 +24,51 @@ import {
   formatFiadoBalanceLabel,
   formatSaleQuantity,
   formatSignedClp,
+  normalizeSearchText,
+  renderFiadoSummaryMessage,
 } from '../utils/format';
 import { ConfirmModal } from './ConfirmModal';
 import { EmptyState } from './EmptyState';
-import { FiadoCustomerModal } from './FiadoCustomerModal';
+import {
+  FiadoCustomerModal,
+  type FiadoCustomerFormValues,
+} from './FiadoCustomerModal';
 import { FiadoEntryModal } from './FiadoEntryModal';
-import { BookUserIcon, PlusIcon, ReceiptIcon } from './Icons';
+import {
+  ArrowRightIcon,
+  BookUserIcon,
+  CopyIcon,
+  PlusIcon,
+  ReceiptIcon,
+} from './Icons';
+import { OperatorGateBanner } from './OperatorGateBanner';
 import { useToast } from './ToastContext';
 
 interface FiadoViewProps {
   customers: FiadoCustomer[];
   isLoading: boolean;
   activeOperator: Operator | null;
+  onStartFiadoCounter?: (customerId: number) => void;
   onRequestOperatorPin: (reason?: string) => void;
   onCustomersChanged: () => Promise<void>;
 }
 
 type BalanceFilter = 'all' | 'owing' | 'settled';
-
-function normalizeText(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .trim();
-}
+type LedgerEntryFilter = 'all' | FiadoEntryType;
 
 export function FiadoView({
   customers,
   isLoading,
   activeOperator,
+  onStartFiadoCounter,
   onRequestOperatorPin,
   onCustomersChanged,
 }: FiadoViewProps) {
-  const { toastSuccess } = useToast();
+  const { config: storeConfig } = useAppConfig();
+  const { toastSuccess, toastError } = useToast();
   const [searchTerm, setSearchTerm] = useState('');
   const [balanceFilter, setBalanceFilter] = useState<BalanceFilter>('all');
+  const [ledgerFilter, setLedgerFilter] = useState<LedgerEntryFilter>('all');
   const [showInactive, setShowInactive] = useState(false);
 
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(
@@ -84,6 +95,7 @@ export function FiadoView({
     customer: FiadoCustomer;
   } | null>(null);
   const [isConfirmBusy, setIsConfirmBusy] = useState(false);
+  const confirmSubmittingRef = useRef(false);
   const [reactivatingId, setReactivatingId] = useState<number | null>(null);
   const reactivatingRef = useRef(false);
 
@@ -92,8 +104,54 @@ export function FiadoView({
   useEffect(() => {
     if (!activeOperator) {
       setEntryModalMode(null);
+      setConfirmAction(null);
+    } else {
+      setFeedbackError((prev) => (prev && prev.includes('PIN') ? null : prev));
     }
   }, [activeOperator?.id, activeOperator]);
+
+  useEffect(() => {
+    setLedgerFilter('all');
+  }, [selectedCustomerId]);
+
+  const filteredLedgerEntries = useMemo(() => {
+    if (ledgerFilter === 'all') {
+      return ledgerEntries;
+    }
+    return ledgerEntries.filter((entry) => entry.entryType === ledgerFilter);
+  }, [ledgerEntries, ledgerFilter]);
+
+  const handleCopyNeighborSummary = async (customer: FiadoCustomer) => {
+    const message = renderFiadoSummaryMessage(
+      storeConfig.fiado.summaryTemplate,
+      {
+        customerName: customer.name,
+        storeName: storeConfig.store.name,
+        balanceClp: customer.currentBalanceClp,
+      }
+    );
+
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(message);
+        toastSuccess(
+          'Resumen copiado',
+          `Listo para pegar y enviar a ${customer.name}.`
+        );
+      } else {
+        toastError(
+          'No se pudo copiar automáticamente',
+          'Su navegador no permite copiar al portapapeles en este contexto.'
+        );
+      }
+    } catch (error) {
+      console.error('Error al copiar resumen de saldo:', error);
+      toastError(
+        'No se pudo copiar el resumen',
+        'Intente nuevamente o revise los permisos del navegador.'
+      );
+    }
+  };
 
   const resetFilters = () => {
     setSearchTerm('');
@@ -126,34 +184,47 @@ export function FiadoView({
     };
   }, [customers]);
 
-  const visibleCustomers = useMemo(() => {
-    const normalizedQuery = normalizeText(searchTerm);
+  const indexedCustomers = useMemo(
+    () =>
+      customers.map((customer) => ({
+        customer,
+        normalizedName: normalizeSearchText(customer.name),
+        normalizedNote: customer.nicknameOrNote
+          ? normalizeSearchText(customer.nicknameOrNote)
+          : '',
+        lowerPhone: customer.phone ? customer.phone.toLowerCase() : '',
+      })),
+    [customers]
+  );
 
-    return customers.filter((customer) => {
+  const visibleCustomers = useMemo(() => {
+    const normalizedQuery = normalizeSearchText(searchTerm);
+
+    const results: FiadoCustomer[] = [];
+    for (const entry of indexedCustomers) {
+      const { customer } = entry;
       if (!showInactive && !customer.active) {
-        return false;
+        continue;
       }
       if (balanceFilter === 'owing' && customer.currentBalanceClp <= 0) {
-        return false;
+        continue;
       }
       if (balanceFilter === 'settled' && customer.currentBalanceClp > 0) {
-        return false;
+        continue;
       }
       if (normalizedQuery !== '') {
-        const nameMatch = normalizeText(customer.name).includes(
-          normalizedQuery
-        );
-        const noteMatch =
-          customer.nicknameOrNote !== null &&
-          normalizeText(customer.nicknameOrNote).includes(normalizedQuery);
-        const phoneMatch =
-          customer.phone !== null &&
-          customer.phone.toLowerCase().includes(normalizedQuery);
-        return nameMatch || noteMatch || phoneMatch;
+        if (
+          !entry.normalizedName.includes(normalizedQuery) &&
+          !entry.normalizedNote.includes(normalizedQuery) &&
+          !entry.lowerPhone.includes(normalizedQuery)
+        ) {
+          continue;
+        }
       }
-      return true;
-    });
-  }, [customers, searchTerm, balanceFilter, showInactive]);
+      results.push(customer);
+    }
+    return results;
+  }, [indexedCustomers, searchTerm, balanceFilter, showInactive]);
 
   const selectedCustomer = useMemo(() => {
     if (selectedCustomerId === null) {
@@ -196,7 +267,7 @@ export function FiadoView({
           : 'No se pudo cargar la libreta del vecino.'
       );
     } finally {
-      if (ledgerReqIdRef.current === reqId) {
+      if (!controller.signal.aborted && ledgerReqIdRef.current === reqId) {
         setIsLoadingLedger(false);
       }
     }
@@ -227,26 +298,57 @@ export function FiadoView({
   }, [selectedCustomerId, visibleCustomers]);
 
   const handleSaveCustomer = async (
-    payload: FiadoCustomerPayload,
+    values: FiadoCustomerFormValues,
     editingId: number | null
   ) => {
     setFeedbackError(null);
 
+    if (!activeOperator) {
+      onRequestOperatorPin(
+        'Active su PIN de operador para agregar o editar vecinos en la libreta.'
+      );
+      throw new Error(
+        'Debe ingresar su PIN de operador para guardar cambios en la libreta.'
+      );
+    }
+
+    const payload: FiadoCustomerPayload = {
+      ...values,
+      operatorId: activeOperator.id,
+    };
+
     if (editingId === null) {
       const created = await createFiadoCustomer(payload);
-      await onCustomersChanged();
       setSelectedCustomerId(created.id);
       toastSuccess(
         'Vecino agregado',
         `"${created.name}" ya está disponible en Fiado vecinos.`
       );
+      try {
+        await onCustomersChanged();
+      } catch (refreshError) {
+        console.error('Error al refrescar vecinos tras crear ficha:', refreshError);
+        setFeedbackError(
+          'El vecino quedó guardado, pero no se pudo refrescar la lista. Recargue para verlo.'
+        );
+      }
     } else {
       const updated = await updateFiadoCustomer(editingId, payload);
-      await onCustomersChanged();
-      if (selectedCustomerId === updated.id) {
-        await loadCustomerLedger(updated.id);
-      }
       toastSuccess('Ficha actualizada', `Cambios guardados para "${updated.name}".`);
+      try {
+        await onCustomersChanged();
+        if (selectedCustomerId === updated.id) {
+          await loadCustomerLedger(updated.id);
+        }
+      } catch (refreshError) {
+        console.error(
+          'Error al refrescar vecinos tras actualizar ficha:',
+          refreshError
+        );
+        setFeedbackError(
+          'La ficha quedó actualizada, pero no se pudo refrescar la pantalla. Recargue para ver los cambios.'
+        );
+      }
     }
   };
 
@@ -254,11 +356,20 @@ export function FiadoView({
     if (reactivatingRef.current) {
       return;
     }
+    if (!activeOperator) {
+      setFeedbackError(
+        'Ingrese su PIN de operador antes de reactivar un vecino.'
+      );
+      onRequestOperatorPin(
+        `Active su PIN de operador para reactivar a "${customer.name}".`
+      );
+      return;
+    }
     reactivatingRef.current = true;
     setReactivatingId(customer.id);
     setFeedbackError(null);
     try {
-      await patchFiadoCustomerStatus(customer.id, true);
+      await patchFiadoCustomerStatus(customer.id, true, activeOperator.id);
       toastSuccess('Vecino reactivado', `"${customer.name}" habilitado para fiado.`);
       try {
         await onCustomersChanged();
@@ -284,22 +395,35 @@ export function FiadoView({
   };
 
   const handleConfirmCustomerAction = async () => {
-    if (!confirmAction || isConfirmBusy) {
+    if (!confirmAction || confirmSubmittingRef.current) {
       return;
     }
 
+    if (!activeOperator) {
+      setConfirmAction(null);
+      onRequestOperatorPin(
+        'Active su PIN de operador para modificar el directorio de fiado.'
+      );
+      return;
+    }
+
+    confirmSubmittingRef.current = true;
     setIsConfirmBusy(true);
     setFeedbackError(null);
 
     try {
       if (confirmAction.type === 'deactivate') {
-        await patchFiadoCustomerStatus(confirmAction.customer.id, false);
+        await patchFiadoCustomerStatus(
+          confirmAction.customer.id,
+          false,
+          activeOperator.id
+        );
         toastSuccess(
           'Vecino desactivado',
           `"${confirmAction.customer.name}" conserva su historial completo.`
         );
       } else {
-        await deleteFiadoCustomer(confirmAction.customer.id);
+        await deleteFiadoCustomer(confirmAction.customer.id, activeOperator.id);
         if (selectedCustomerId === confirmAction.customer.id) {
           setSelectedCustomerId(null);
         }
@@ -330,6 +454,7 @@ export function FiadoView({
       );
       setConfirmAction(null);
     } finally {
+      confirmSubmittingRef.current = false;
       setIsConfirmBusy(false);
     }
   };
@@ -372,76 +497,120 @@ export function FiadoView({
     setEntryModalMode(mode);
   };
 
+  const openCustomerModal = (customer: FiadoCustomer | null) => {
+    setFeedbackError(null);
+    if (!activeOperator) {
+      setFeedbackError(
+        'Ingrese su PIN de operador antes de agregar o editar vecinos.'
+      );
+      onRequestOperatorPin(
+        customer
+          ? `Active su PIN de operador para editar a "${customer.name}".`
+          : 'Active su PIN de operador para agregar un nuevo vecino de confianza.'
+      );
+      return;
+    }
+    setEditingCustomer(customer);
+    setCustomerModalOpen(true);
+  };
+
+  const requestCustomerConfirm = (
+    type: 'deactivate' | 'delete',
+    customer: FiadoCustomer
+  ) => {
+    setFeedbackError(null);
+    if (!activeOperator) {
+      setFeedbackError(
+        type === 'delete'
+          ? 'Ingrese su PIN de operador antes de eliminar un vecino.'
+          : 'Ingrese su PIN de operador antes de desactivar un vecino.'
+      );
+      onRequestOperatorPin(
+        type === 'delete'
+          ? `Active su PIN de operador para eliminar a "${customer.name}".`
+          : `Active su PIN de operador para desactivar a "${customer.name}".`
+      );
+      return;
+    }
+    setConfirmAction({ type, customer });
+  };
+
   return (
-    <div className="fiado-page">
-      {/* Top KPI Summary */}
-      <section className="fiado-kpi-strip" aria-label="Resumen de fiado">
-        <div className="kpi-card kpi-card--brand">
+    <section className="sheet" aria-label="Libreta de fiado de vecinos">
+      {/* Unified Header */}
+      <div className="sheet-header">
+        <div>
+          <h2 className="panel-heading">Fiado vecinos</h2>
+          <p className="panel-subtitle">
+            Directorio de vecinos de confianza, saldos vigentes y libreta
+            inmutable de cargos y abonos.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={() => openCustomerModal(null)}
+        >
+          <PlusIcon size={16} />
+          <span>Nuevo vecino</span>
+        </button>
+      </div>
+
+      {/* Unified 3-Cell Hairline Metric Strip */}
+      <div className="metric-strip metric-strip--3" aria-label="Resumen de fiado">
+        <div className="metric-cell metric-cell--brand">
           <span className="kpi-label">Total fiado por cobrar</span>
           <strong className="kpi-value">
             {formatClp(summary.totalReceivableClp)}
           </strong>
         </div>
-        <div className="kpi-card">
+        <div className="metric-cell">
           <span className="kpi-label">Vecinos con saldo pendiente</span>
           <strong className="kpi-value">{summary.customersOwingCount}</strong>
         </div>
         <div
-          className={`kpi-card ${
-            summary.overLimitCount > 0 ? 'kpi-card--warning' : ''
+          className={`metric-cell ${
+            summary.overLimitCount > 0 ? 'metric-cell--warning' : ''
           }`}
         >
           <span className="kpi-label">Sobre tope referencial</span>
           <strong className="kpi-value">{summary.overLimitCount}</strong>
         </div>
-      </section>
+      </div>
 
       {feedbackError && (
-        <div className="alert alert--error alert--no-top" role="alert">
-          {feedbackError}
+        <div className="sheet-alert-wrap">
+          <div className="alert alert--error" role="alert">
+            {feedbackError}
+          </div>
         </div>
       )}
 
-      <div className="fiado-layout">
-        {/* Left: Curated Neighbor Directory */}
-        <section
-          className="panel fiado-list-panel"
+      {/* Seamless Master-Detail Workbench Split */}
+      <div className="fiado-master-detail">
+        {/* Left Directory Rail (#F9F6F0) */}
+        <aside
+          className="fiado-directory-rail"
           aria-label="Lista de vecinos con libreta"
         >
-          <div className="catalog-toolbar">
-            <div>
-              <h2 className="panel-heading">Fiado vecinos</h2>
-              <p className="panel-subtitle">
-                Directorio de vecinos de confianza y saldos vigentes.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="btn btn--primary btn--sm"
-              onClick={() => {
-                setEditingCustomer(null);
-                setCustomerModalOpen(true);
-              }}
-            >
-              <PlusIcon size={15} />
-              <span>Nuevo vecino</span>
-            </button>
-          </div>
-
-          <div className="fiado-filters">
+          <div className="fiado-directory-controls">
             <input
               type="text"
               className="input"
               value={searchTerm}
               onChange={(event) => setSearchTerm(event.target.value)}
-              placeholder="Buscar vecino por nombre, apodo o teléfono…"
+              placeholder="Buscar vecino o apodo…"
               aria-label="Buscar vecino"
             />
 
-            <div className="filter-pills" role="group" aria-label="Filtrar por saldo">
+            <div
+              className="filter-pills"
+              role="group"
+              aria-label="Filtrar por saldo"
+            >
               <button
                 type="button"
-                className={`chip-btn ${
+                className={`chip-btn chip-btn--sm ${
                   balanceFilter === 'all' ? 'chip-btn--active' : ''
                 }`}
                 onClick={() => setBalanceFilter('all')}
@@ -450,7 +619,7 @@ export function FiadoView({
               </button>
               <button
                 type="button"
-                className={`chip-btn ${
+                className={`chip-btn chip-btn--sm ${
                   balanceFilter === 'owing' ? 'chip-btn--active' : ''
                 }`}
                 onClick={() => setBalanceFilter('owing')}
@@ -459,7 +628,7 @@ export function FiadoView({
               </button>
               <button
                 type="button"
-                className={`chip-btn ${
+                className={`chip-btn chip-btn--sm ${
                   balanceFilter === 'settled' ? 'chip-btn--active' : ''
                 }`}
                 onClick={() => setBalanceFilter('settled')}
@@ -468,7 +637,7 @@ export function FiadoView({
               </button>
             </div>
 
-            <label className="checkbox-row checkbox-row--inline">
+            <label className="checkbox-row">
               <input
                 type="checkbox"
                 checked={showInactive}
@@ -481,38 +650,39 @@ export function FiadoView({
           {isLoading ? (
             <p className="empty-inline">Cargando vecinos…</p>
           ) : customers.length === 0 ? (
-            <EmptyState
-              icon={<BookUserIcon size={22} />}
-              title="Aún no hay vecinos registrados"
-              description="Agrega a tus vecinos de confianza para llevar su libreta digital con saldos y abonos."
-              actionLabel="Agregar primer vecino"
-              onAction={() => {
-                setEditingCustomer(null);
-                setCustomerModalOpen(true);
-              }}
-              compact
-            />
+            <div className="sheet-band">
+              <EmptyState
+                icon={<BookUserIcon size={22} />}
+                title="Aún no hay vecinos registrados"
+                description="Agrega a tus vecinos de confianza para llevar su libreta digital con saldos y abonos."
+                actionLabel="Agregar primer vecino"
+                onAction={() => openCustomerModal(null)}
+                compact
+              />
+            </div>
           ) : visibleCustomers.length === 0 ? (
-            <EmptyState
-              icon={<BookUserIcon size={20} />}
-              title="Sin coincidencias en el filtro"
-              description="Prueba con otro nombre o limpia los filtros para ver a todos tus vecinos."
-              actionLabel="Limpiar filtros"
-              actionTone="secondary"
-              onAction={resetFilters}
-              compact
-            />
+            <div className="sheet-band">
+              <EmptyState
+                icon={<BookUserIcon size={20} />}
+                title="Sin coincidencias en el filtro"
+                description="Prueba con otro nombre o limpia los filtros para ver a todos tus vecinos."
+                actionLabel="Limpiar filtros"
+                actionTone="secondary"
+                onAction={resetFilters}
+                compact
+              />
+            </div>
           ) : (
-            <ul className="neighbor-list">
+            <ul className="fiado-directory-list">
               {visibleCustomers.map((customer) => {
                 const isSelected = selectedCustomer?.id === customer.id;
                 return (
                   <li key={customer.id}>
                     <button
                       type="button"
-                      className={`neighbor-card ${
-                        isSelected ? 'neighbor-card--selected' : ''
-                      } ${!customer.active ? 'neighbor-card--inactive' : ''}`}
+                      className={`neighbor-row ${
+                        isSelected ? 'neighbor-row--selected' : ''
+                      } ${!customer.active ? 'neighbor-row--inactive' : ''}`}
                       onClick={() => setSelectedCustomerId(customer.id)}
                     >
                       <div className="neighbor-card-top">
@@ -562,7 +732,8 @@ export function FiadoView({
                         {customer.currentBalanceClp > 0 &&
                           customer.oldestUnpaidAt !== null && (
                             <span className="neighbor-aging">
-                              Saldo desde {formatDaysAgoLabel(customer.daysUnpaid)}
+                              Saldo desde{' '}
+                              {formatDaysAgoLabel(customer.daysUnpaid)}
                             </span>
                           )}
                         {customer.daysSinceLastPayment !== null ? (
@@ -582,247 +753,294 @@ export function FiadoView({
               })}
             </ul>
           )}
-        </section>
+        </aside>
 
-        {/* Right: Neighbor Detail & Immutable Ledger */}
-        <section
-          className="panel"
+        {/* Right Detail & Immutable Ledger Pane (#FFFFFF) */}
+        <div
+          className="fiado-detail-pane"
           aria-label="Detalle y libreta del vecino"
         >
           {!selectedCustomer ? (
-            <EmptyState
-              icon={<BookUserIcon size={24} />}
-              title={
-                customers.length === 0
-                  ? 'Tu libreta de fiado está lista'
-                  : 'Seleccione un vecino de la lista'
-              }
-              description={
-                customers.length === 0
-                  ? 'Al agregar un vecino verás aquí su saldo vigente, historial inmutable, abonos y ajustes con respaldo del operador.'
-                  : 'Aquí podrás ver su libreta inmutable, registrar abonos y aplicar ajustes compensatorios con respaldo del operador.'
-              }
-              actionLabel={
-                customers.length === 0 ? 'Agregar primer vecino' : undefined
-              }
-              onAction={
-                customers.length === 0
-                  ? () => {
-                      setEditingCustomer(null);
-                      setCustomerModalOpen(true);
-                    }
-                  : undefined
-              }
-            />
+            <div className="fiado-detail-empty">
+              <EmptyState
+                icon={<BookUserIcon size={24} />}
+                title={
+                  customers.length === 0
+                    ? 'Tu libreta de fiado está lista'
+                    : 'Seleccione un vecino de la lista'
+                }
+                description={
+                  customers.length === 0
+                    ? 'Al agregar un vecino verás aquí su saldo vigente, historial inmutable, abonos y ajustes con respaldo del operador.'
+                    : 'Aquí podrás ver su libreta inmutable, registrar abonos y aplicar ajustes compensatorios con respaldo del operador.'
+                }
+                actionLabel={
+                  customers.length === 0 ? 'Agregar primer vecino' : undefined
+                }
+                onAction={
+                  customers.length === 0
+                    ? () => openCustomerModal(null)
+                    : undefined
+                }
+              />
+            </div>
           ) : (
-            <div className="fiado-detail-content">
-              <div className="fiado-detail-header">
-                <div>
-                  <div className="selected-badges">
-                    {!selectedCustomer.active && (
-                      <span className="pill pill--muted">Vecino inactivo</span>
+            <>
+              <div className="fiado-detail-section">
+                <div className="fiado-detail-header">
+                  <div>
+                    <div className="selected-badges">
+                      {!selectedCustomer.active && (
+                        <span className="pill pill--muted">Vecino inactivo</span>
+                      )}
+                      {selectedCustomer.overCreditLimit && (
+                        <span className="pill pill--warning">
+                          Supera tope referencial
+                        </span>
+                      )}
+                    </div>
+                    <h2 className="selected-name">{selectedCustomer.name}</h2>
+                    {selectedCustomer.nicknameOrNote && (
+                      <p className="panel-subtitle">
+                        {selectedCustomer.nicknameOrNote}
+                      </p>
                     )}
-                    {selectedCustomer.overCreditLimit && (
-                      <span className="pill pill--warning">
-                        Supera tope referencial
-                      </span>
+                    {selectedCustomer.phone && (
+                      <p className="fiado-phone">
+                        Tel: {selectedCustomer.phone}
+                      </p>
                     )}
                   </div>
-                  <h2 className="selected-name">{selectedCustomer.name}</h2>
-                  {selectedCustomer.nicknameOrNote && (
-                    <p className="panel-subtitle">
-                      {selectedCustomer.nicknameOrNote}
-                    </p>
-                  )}
-                  {selectedCustomer.phone && (
-                    <p className="fiado-phone">Tel: {selectedCustomer.phone}</p>
-                  )}
-                </div>
 
-                <div className="row-actions">
-                  <button
-                    type="button"
-                    className="btn btn--secondary btn--sm"
-                    onClick={() => {
-                      setEditingCustomer(selectedCustomer);
-                      setCustomerModalOpen(true);
-                    }}
-                  >
-                    Editar
-                  </button>
-                  <span className="row-actions-divider" aria-hidden="true" />
-                  {selectedCustomer.active ? (
-                    <button
-                      type="button"
-                      className="btn btn--ghost btn--sm"
-                      onClick={() =>
-                        setConfirmAction({
-                          type: 'deactivate',
-                          customer: selectedCustomer,
-                        })
-                      }
-                    >
-                      Desactivar
-                    </button>
-                  ) : (
+                  <div className="row-actions">
                     <button
                       type="button"
                       className="btn btn--secondary btn--sm"
-                      onClick={() =>
-                        void handleReactivateCustomer(selectedCustomer)
-                      }
-                      disabled={reactivatingId !== null}
+                      onClick={() => openCustomerModal(selectedCustomer)}
                     >
-                      {reactivatingId === selectedCustomer.id
-                        ? 'Reactivando…'
-                        : 'Reactivar'}
+                      Editar
                     </button>
-                  )}
-                  {selectedCustomer.entryCount === 0 && (
+                    <span className="row-actions-divider" aria-hidden="true" />
+                    {selectedCustomer.active ? (
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--sm"
+                        onClick={() =>
+                          requestCustomerConfirm('deactivate', selectedCustomer)
+                        }
+                      >
+                        Desactivar
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn--secondary btn--sm"
+                        onClick={() =>
+                          void handleReactivateCustomer(selectedCustomer)
+                        }
+                        disabled={reactivatingId !== null}
+                      >
+                        {reactivatingId === selectedCustomer.id
+                          ? 'Reactivando…'
+                          : 'Reactivar'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn--danger-outline btn--sm"
                       onClick={() =>
-                        setConfirmAction({
-                          type: 'delete',
-                          customer: selectedCustomer,
-                        })
+                        requestCustomerConfirm('delete', selectedCustomer)
                       }
                     >
                       Eliminar
                     </button>
-                  )}
+                  </div>
                 </div>
-              </div>
 
-              {/* Balance & Aging Grid */}
-              <div className="fiado-metrics-grid">
-                <div
-                  className={`fiado-metric-box fiado-metric-box--hero ${
-                    selectedCustomer.currentBalanceClp > 0
-                      ? 'fiado-metric-box--hero-owing'
-                      : 'fiado-metric-box--hero-clear'
-                  }`}
-                >
-                  <span className="fiado-metric-label">Saldo actual</span>
-                  <strong
-                    className={`fiado-metric-value ${
+                {/* Inline Hairline 4-Cell Metric Strip */}
+                <div className="metric-strip metric-strip--4 metric-strip--inset">
+                  <div
+                    className={`metric-cell ${
                       selectedCustomer.currentBalanceClp > 0
-                        ? 'text-danger-strong'
-                        : selectedCustomer.currentBalanceClp < 0
-                          ? 'text-success-strong'
-                          : ''
+                        ? 'metric-cell--danger'
+                        : 'metric-cell--success'
                     }`}
                   >
-                    {formatFiadoBalanceLabel(
-                      selectedCustomer.currentBalanceClp
-                    )}
-                  </strong>
+                    <span className="fiado-metric-label">Saldo actual</span>
+                    <strong className="fiado-metric-value">
+                      {formatFiadoBalanceLabel(
+                        selectedCustomer.currentBalanceClp
+                      )}
+                    </strong>
+                  </div>
+
+                  <div className="metric-cell">
+                    <span className="fiado-metric-label">Tope referencial</span>
+                    <strong className="fiado-metric-value">
+                      {selectedCustomer.creditLimitClp !== null
+                        ? formatClp(selectedCustomer.creditLimitClp)
+                        : 'Sin tope'}
+                    </strong>
+                  </div>
+
+                  <div className="metric-cell">
+                    <span className="fiado-metric-label">Antigüedad impaga</span>
+                    <strong className="fiado-metric-value">
+                      {selectedCustomer.currentBalanceClp > 0 &&
+                      selectedCustomer.oldestUnpaidAt !== null
+                        ? formatDaysAgoLabel(selectedCustomer.daysUnpaid)
+                        : 'Al día'}
+                    </strong>
+                  </div>
+
+                  <div className="metric-cell">
+                    <span className="fiado-metric-label">Último abono</span>
+                    <strong className="fiado-metric-value">
+                      {selectedCustomer.daysSinceLastPayment !== null
+                        ? formatDaysAgoLabel(
+                            selectedCustomer.daysSinceLastPayment
+                          )
+                        : 'Sin abonos'}
+                    </strong>
+                  </div>
                 </div>
 
-                <div className="fiado-metric-box">
-                  <span className="fiado-metric-label">Tope referencial</span>
-                  <strong className="fiado-metric-value">
-                    {selectedCustomer.creditLimitClp !== null
-                      ? formatClp(selectedCustomer.creditLimitClp)
-                      : 'Sin tope'}
-                  </strong>
-                </div>
-
-                <div className="fiado-metric-box">
-                  <span className="fiado-metric-label">
-                    Antigüedad saldo impago
-                  </span>
-                  <strong className="fiado-metric-value">
-                    {selectedCustomer.currentBalanceClp > 0 &&
-                    selectedCustomer.oldestUnpaidAt !== null
-                      ? formatDaysAgoLabel(selectedCustomer.daysUnpaid)
-                      : 'Al día'}
-                  </strong>
-                </div>
-
-                <div className="fiado-metric-box">
-                  <span className="fiado-metric-label">Último abono</span>
-                  <strong className="fiado-metric-value">
-                    {selectedCustomer.daysSinceLastPayment !== null
-                      ? formatDaysAgoLabel(
-                          selectedCustomer.daysSinceLastPayment
-                        )
-                      : 'Sin abonos'}
-                  </strong>
-                </div>
-              </div>
-
-              {!activeOperator && (
-                <div className="operator-gate-banner" role="alert">
-                  <span>
-                    Ingrese su PIN de operador para registrar abonos o ajustes en
-                    la libreta.
-                  </span>
-                  <button
-                    type="button"
-                    className="btn btn--warning btn--sm"
-                    onClick={() =>
+                {!activeOperator && (
+                  <OperatorGateBanner
+                    role="alert"
+                    message="Ingrese su PIN de operador para registrar abonos o ajustes en la libreta."
+                    onRequestPin={() =>
                       onRequestOperatorPin(
                         'Active su PIN de operador para registrar movimientos en la libreta.'
                       )
                     }
+                  />
+                )}
+
+                {/* Primary Ledger Actions */}
+                <div className="fiado-action-bar">
+                  {selectedCustomer.active && onStartFiadoCounter && (
+                    <button
+                      type="button"
+                      className="btn btn--primary"
+                      onClick={() => onStartFiadoCounter(selectedCustomer.id)}
+                    >
+                      <span>Anotar compra fiada</span>
+                      <ArrowRightIcon size={15} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn--success"
+                    onClick={() => openEntryModal('payment')}
+                    title={
+                      !activeOperator
+                        ? 'Pedirá PIN de operador para registrar abono'
+                        : undefined
+                    }
                   >
-                    Ingresar PIN
+                    Registrar abono
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={() => openEntryModal('adjustment')}
+                    title={
+                      !activeOperator
+                        ? 'Pedirá PIN de operador para registrar ajuste'
+                        : undefined
+                    }
+                  >
+                    Registrar ajuste
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    onClick={() => void handleCopyNeighborSummary(selectedCustomer)}
+                    title="Copiar resumen de saldo al portapapeles"
+                  >
+                    <CopyIcon size={15} />
+                    <span>Copiar saldo</span>
                   </button>
                 </div>
-              )}
 
-              {/* Primary Ledger Actions */}
-              <div className="fiado-action-bar">
-                <button
-                  type="button"
-                  className="btn btn--success"
-                  onClick={() => openEntryModal('payment')}
-                  disabled={!activeOperator}
-                >
-                  Registrar abono
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--secondary"
-                  onClick={() => openEntryModal('adjustment')}
-                  disabled={!activeOperator}
-                >
-                  Registrar ajuste
-                </button>
-              </div>
-
-              {/* Immutability Notice */}
-              <div className="immutable-notice" role="note">
-                <strong>Libreta inmutable (solo registro):</strong> los
-                movimientos históricos no se pueden editar ni eliminar. Si hubo
-                un error de cobro o abono, utilice{' '}
-                <strong>Registrar ajuste</strong> para agregar un movimiento
-                compensatorio con motivo y operador.
-              </div>
-
-              {ledgerError && (
-                <div className="alert alert--error" role="alert">
-                  {ledgerError}
+                {/* Immutability Notice */}
+                <div className="immutable-notice" role="note">
+                  <strong>Libreta inmutable (solo registro):</strong> los
+                  movimientos históricos no se pueden editar ni eliminar. Si hubo
+                  un error de cobro o abono, utilice{' '}
+                  <strong>Registrar ajuste</strong> para agregar un movimiento
+                  compensatorio con motivo y operador.
                 </div>
-              )}
 
-              <h3 className="section-label">
-                Historial de movimientos ({ledgerEntries.length})
-              </h3>
+                {ledgerError && (
+                  <div className="alert alert--error" role="alert">
+                    {ledgerError}
+                  </div>
+                )}
+              </div>
+
+              <div className="fiado-ledger-bar">
+                <h3 className="fiado-ledger-heading">
+                  Historial de movimientos ({filteredLedgerEntries.length}
+                  {ledgerFilter !== 'all' ? ` de ${ledgerEntries.length}` : ''})
+                </h3>
+                {ledgerEntries.length > 0 && (
+                  <div
+                    className="filter-pills"
+                    role="group"
+                    aria-label="Filtrar movimientos de libreta"
+                  >
+                    {(
+                      [
+                        ['all', 'Todos'],
+                        ['charge', 'Cargos'],
+                        ['payment', 'Abonos'],
+                        ['adjustment', 'Ajustes'],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        className={`chip-btn chip-btn--sm ${
+                          ledgerFilter === value ? 'chip-btn--active' : ''
+                        }`}
+                        onClick={() => setLedgerFilter(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {isLoadingLedger ? (
-                <p className="empty-inline">Cargando movimientos…</p>
+                <div className="sheet-band">
+                  <p className="empty-inline">Cargando movimientos…</p>
+                </div>
               ) : ledgerEntries.length === 0 ? (
-                <EmptyState
-                  icon={<ReceiptIcon size={20} />}
-                  title="Sin movimientos registrados todavía"
-                  description="Las ventas fiadas del mostrador y los abonos que registres para este vecino aparecerán aquí ordenados cronológicamente."
-                  compact
-                />
+                <div className="sheet-band">
+                  <EmptyState
+                    icon={<ReceiptIcon size={20} />}
+                    title="Sin movimientos registrados todavía"
+                    description="Las ventas fiadas del mostrador y los abonos que registres para este vecino aparecerán aquí ordenados cronológicamente."
+                    compact
+                  />
+                </div>
+              ) : filteredLedgerEntries.length === 0 ? (
+                <div className="sheet-band">
+                  <EmptyState
+                    icon={<ReceiptIcon size={20} />}
+                    title="Sin movimientos en este filtro"
+                    description="No hay registros de este tipo para este vecino."
+                    actionLabel="Ver todos los movimientos"
+                    actionTone="secondary"
+                    onAction={() => setLedgerFilter('all')}
+                    compact
+                  />
+                </div>
               ) : (
-                <div className="table-scroll">
+                <div className="table-flush">
                   <table className="catalog-table ledger-table">
                     <thead>
                       <tr>
@@ -835,7 +1053,7 @@ export function FiadoView({
                       </tr>
                     </thead>
                     <tbody>
-                      {ledgerEntries.map((entry) => {
+                      {filteredLedgerEntries.map((entry) => {
                         const detailText =
                           entry.note ??
                           (entry.saleSummary
@@ -872,6 +1090,39 @@ export function FiadoView({
                                   Venta #{entry.saleId}
                                 </span>
                               )}
+                              {entry.saleItems && entry.saleItems.length > 1 && (
+                                <details className="ledger-items-details">
+                                  <summary className="ledger-items-summary">
+                                    Ver detalle completo ({entry.saleItems.length}{' '}
+                                    productos)
+                                  </summary>
+                                  <ul className="ledger-items-list">
+                                    {entry.saleItems.map((saleItem) => (
+                                      <li
+                                        key={saleItem.id}
+                                        className="ledger-items-row"
+                                      >
+                                        <span>
+                                          <strong>{saleItem.productName}</strong>
+                                          {!saleItem.isMisc && (
+                                            <span className="cell-subtext">
+                                              {' · '}
+                                              {formatSaleQuantity(
+                                                saleItem.pricingMode,
+                                                saleItem.quantity,
+                                                saleItem.grams
+                                              )}
+                                            </span>
+                                          )}
+                                        </span>
+                                        <span className="tabular-nums">
+                                          {formatClp(saleItem.totalClp)}
+                                        </span>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </details>
+                              )}
                             </td>
                             <td>{entry.operatorName}</td>
                             <td className="col-num">
@@ -897,9 +1148,9 @@ export function FiadoView({
                   </table>
                 </div>
               )}
-            </div>
+            </>
           )}
-        </section>
+        </div>
       </div>
 
       <FiadoCustomerModal
@@ -927,7 +1178,13 @@ export function FiadoView({
         }
         message={
           confirmAction?.type === 'delete'
-            ? `¿Seguro que desea eliminar a "${confirmAction.customer.name}"? Esta acción no se puede deshacer.`
+            ? confirmAction.customer.entryCount === 0
+              ? `¿Seguro que desea eliminar a "${confirmAction.customer.name}"? Esta acción no se puede deshacer.`
+              : confirmAction.customer.currentBalanceClp !== 0
+                ? `¿Seguro que desea eliminar a "${confirmAction.customer.name}" de la libreta? Atención: aún registra ${formatFiadoBalanceLabel(
+                    confirmAction.customer.currentBalanceClp
+                  )}. Se retirará del directorio y del mostrador, pero sus movimientos históricos se conservarán intactos en el registro.`
+                : `¿Seguro que desea eliminar a "${confirmAction.customer.name}" de la libreta? Se retirará del directorio y del mostrador, conservando sus movimientos históricos intactos en el registro.`
             : `¿Desactivar a "${confirmAction?.customer.name ?? ''}"? No aparecerá para nuevos fiados en el mostrador${
                 (confirmAction?.customer.currentBalanceClp ?? 0) > 0
                   ? ` (aún mantiene saldo pendiente de ${formatClp(
@@ -948,6 +1205,6 @@ export function FiadoView({
           }
         }}
       />
-    </div>
+    </section>
   );
 }

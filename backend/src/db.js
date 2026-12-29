@@ -7,20 +7,22 @@ import {
   seedInitialProductsIfEmpty,
 } from './seed.js';
 
+const DEFAULT_CACHE_SIZE_KB = -16000;
+
 let dbInstance = null;
 
 /**
- * Opens the local SQLite database, applies mandatory PRAGMAs, runs migrations,
+ * Opens the local SQLite database, applies mandatory and performance PRAGMAs, runs migrations,
  * ensures a default admin operator exists if operators is empty, and optionally seeds sample products.
  * @param {string} dbPath
  * @param {number} busyTimeoutMs
- * @param {{ seedSampleData?: boolean }} [options]
+ * @param {{ seedSampleData?: boolean, cacheSizeKb?: number }} [options]
  * @returns {DatabaseSync}
  */
 export function initializeDatabase(
   dbPath,
   busyTimeoutMs,
-  { seedSampleData = false } = {}
+  { seedSampleData = false, cacheSizeKb = DEFAULT_CACHE_SIZE_KB } = {}
 ) {
   if (dbInstance !== null) {
     return dbInstance;
@@ -28,6 +30,9 @@ export function initializeDatabase(
 
   if (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs <= 0) {
     throw new Error(`Invalid SQLite busy timeout: ${busyTimeoutMs}`);
+  }
+  if (!Number.isInteger(cacheSizeKb) || cacheSizeKb === 0) {
+    throw new Error(`Invalid SQLite cache size: ${cacheSizeKb}`);
   }
 
   mkdirSync(dirname(dbPath), { recursive: true });
@@ -37,6 +42,9 @@ export function initializeDatabase(
     database.exec('PRAGMA journal_mode = WAL;');
     database.exec('PRAGMA foreign_keys = ON;');
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
+    database.exec('PRAGMA synchronous = NORMAL;');
+    database.exec('PRAGMA temp_store = MEMORY;');
+    database.exec(`PRAGMA cache_size = ${cacheSizeKb};`);
     runMigrations(database);
     seedDefaultOperatorIfEmpty(database);
     if (seedSampleData) {
@@ -138,6 +146,11 @@ export function closeDatabase() {
 
   const database = dbInstance;
   dbInstance = null;
+  try {
+    database.exec('PRAGMA optimize;');
+  } catch (error) {
+    console.error('[db] PRAGMA optimize failed during close:', error);
+  }
   try {
     database.exec('PRAGMA wal_checkpoint(TRUNCATE);');
   } catch (error) {

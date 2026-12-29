@@ -62,23 +62,26 @@ export async function updateFiadoCustomer(
 
 export async function patchFiadoCustomerStatus(
   id: number,
-  active: boolean
+  active: boolean,
+  operatorId: number
 ): Promise<FiadoCustomer> {
   const data = await apiRequest<{ customer: FiadoCustomer }>(
     `/api/fiado/customers/${id}/status`,
     {
       method: 'PATCH',
-      body: { active },
+      body: { active, operatorId },
     }
   );
   return data.customer;
 }
 
 export async function deleteFiadoCustomer(
-  id: number
+  id: number,
+  operatorId: number
 ): Promise<{ deletedId: number }> {
   return apiRequest<{ deletedId: number }>(`/api/fiado/customers/${id}`, {
     method: 'DELETE',
+    body: { operatorId },
   });
 }
 

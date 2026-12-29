@@ -1,5 +1,7 @@
 import { apiRequest } from './client';
 import type {
+  CreateBatchPurchasePayload,
+  CreateBatchPurchaseResponse,
   CreateMermaPayload,
   CreateMermaResponse,
   CreatePurchasePayload,
@@ -10,6 +12,7 @@ import type {
   MermaRecord,
   PurchaseRecord,
   PurchaseSourceType,
+  StockAdjustmentRecord,
 } from '../types/domain';
 
 export async function fetchPurchases(options: {
@@ -41,6 +44,15 @@ export async function createPurchase(
   payload: CreatePurchasePayload
 ): Promise<CreatePurchaseResponse> {
   return apiRequest<CreatePurchaseResponse>('/api/purchases', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export async function createBatchPurchase(
+  payload: CreateBatchPurchasePayload
+): Promise<CreateBatchPurchaseResponse> {
+  return apiRequest<CreateBatchPurchaseResponse>('/api/purchases/batch', {
     method: 'POST',
     body: payload,
   });
@@ -87,4 +99,27 @@ export async function adjustStock(
     method: 'POST',
     body: payload,
   });
+}
+
+export async function fetchStockAdjustments(options: {
+  limit?: number;
+  productId?: number;
+  signal?: AbortSignal;
+} = {}): Promise<StockAdjustmentRecord[]> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) {
+    params.set('limit', String(options.limit));
+  }
+  if (options.productId !== undefined) {
+    params.set('productId', String(options.productId));
+  }
+
+  const query = params.toString();
+  const path = query
+    ? `/api/inventory/adjustments?${query}`
+    : '/api/inventory/adjustments';
+  const data = await apiRequest<{ adjustments: StockAdjustmentRecord[] }>(path, {
+    signal: options.signal,
+  });
+  return data.adjustments;
 }

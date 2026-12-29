@@ -30,6 +30,141 @@ function writeBatchFile(targetPath, content) {
   writeFileSync(targetPath, toCrlf(content), 'utf8');
 }
 
+function buildLaunchServerVbsContent() {
+  return `Option Explicit
+Dim shell, fso, scriptDir, nodeExe, serverJs, backendDir, dataDir, logFile, prevLog, cmd
+Set shell = CreateObject("WScript.Shell")
+Set fso = CreateObject("Scripting.FileSystemObject")
+
+scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
+nodeExe = scriptDir & "\\node\\node.exe"
+backendDir = scriptDir & "\\backend"
+serverJs = backendDir & "\\src\\server.js"
+dataDir = shell.ExpandEnvironmentStrings("%ALMACEN_DATA_DIR%")
+If dataDir = "" Or dataDir = "%ALMACEN_DATA_DIR%" Then
+  dataDir = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\\AlmacenDonPepe\\data"
+End If
+If Not fso.FolderExists(dataDir) Then
+  fso.CreateFolder(dataDir)
+End If
+
+logFile = dataDir & "\\server.log"
+prevLog = dataDir & "\\server.prev.log"
+On Error Resume Next
+If fso.FileExists(logFile) Then
+  If fso.GetFile(logFile).Size > 2097152 Then
+    If fso.FileExists(prevLog) Then fso.DeleteFile prevLog, True
+    fso.MoveFile logFile, prevLog
+  End If
+End If
+On Error GoTo 0
+
+shell.CurrentDirectory = backendDir
+cmd = "cmd.exe /d /c """"" & nodeExe & """ """ & serverJs & """ >> """ & logFile & """ 2>&1"""
+shell.Run cmd, 0, False
+`;
+}
+
+/**
+ * Generates a clean 32x32 32-bit BGRA Windows .ico depicting the terracotta Almacén Don Pepe storefront.
+ */
+function buildAlmacenIcoBuffer() {
+  const size = 32;
+  const pixelBytes = size * size * 4;
+  const maskRowBytes = Math.ceil(size / 32) * 4;
+  const maskBytes = maskRowBytes * size;
+  const dibHeaderSize = 40;
+  const imageBytes = dibHeaderSize + pixelBytes + maskBytes;
+
+  const buf = Buffer.alloc(6 + 16 + imageBytes);
+
+  // ICONDIR (6 bytes)
+  buf.writeUInt16LE(0, 0); // Reserved
+  buf.writeUInt16LE(1, 2); // Type: 1 = ICO
+  buf.writeUInt16LE(1, 4); // Image count: 1
+
+  // ICONDIRENTRY (16 bytes)
+  buf.writeUInt8(size, 6); // Width
+  buf.writeUInt8(size, 7); // Height
+  buf.writeUInt8(0, 8); // Color count
+  buf.writeUInt8(0, 9); // Reserved
+  buf.writeUInt16LE(1, 10); // Color planes
+  buf.writeUInt16LE(32, 12); // Bits per pixel
+  buf.writeUInt32LE(imageBytes, 14); // Size of image data
+  buf.writeUInt32LE(22, 18); // Offset to image data
+
+  // BITMAPINFOHEADER (40 bytes)
+  const dibOffset = 22;
+  buf.writeUInt32LE(dibHeaderSize, dibOffset);
+  buf.writeInt32LE(size, dibOffset + 4);
+  buf.writeInt32LE(size * 2, dibOffset + 8); // Height * 2 (XOR + AND mask)
+  buf.writeUInt16LE(1, dibOffset + 12);
+  buf.writeUInt16LE(32, dibOffset + 14);
+  buf.writeUInt32LE(0, dibOffset + 16); // BI_RGB
+  buf.writeUInt32LE(pixelBytes + maskBytes, dibOffset + 20);
+
+  const pixelsOffset = dibOffset + dibHeaderSize;
+
+  const setPixel = (x, y, r, g, b, a = 255) => {
+    if (x < 0 || x >= size || y < 0 || y >= size) {
+      return;
+    }
+    // BMP inside ICO is bottom-up
+    const row = size - 1 - y;
+    const idx = pixelsOffset + (row * size + x) * 4;
+    buf[idx] = b;
+    buf[idx + 1] = g;
+    buf[idx + 2] = r;
+    buf[idx + 3] = a;
+  };
+
+  const radius = 6;
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      // Rounded square clip
+      const dx = x < radius ? radius - x : x >= size - radius ? x - (size - 1 - radius) : 0;
+      const dy = y < radius ? radius - y : y >= size - radius ? y - (size - 1 - radius) : 0;
+      if (dx * dx + dy * dy > radius * radius) {
+        setPixel(x, y, 0, 0, 0, 0);
+        continue;
+      }
+
+      // Warm terracotta gradient background
+      const t = (x + y) / (size * 2);
+      let r = Math.round(196 - t * 52);
+      let g = Math.round(66 - t * 24);
+      let b = Math.round(48 - t * 18);
+
+      // Awning (rows 7..13, cols 6..25)
+      if (y >= 7 && y <= 13 && x >= 6 && x <= 25) {
+        const stripe = Math.floor((x - 6) / 4) % 2 === 0;
+        if (stripe) {
+          r = 255; g = 247; b = 236;
+        } else {
+          r = 235; g = 205; b = 166;
+        }
+      }
+
+      // Storefront body (rows 15..25, cols 8..23)
+      if (y >= 15 && y <= 25 && x >= 8 && x <= 23) {
+        r = 255; g = 248; b = 238;
+        // Door (left)
+        if (y >= 18 && y <= 25 && x >= 10 && x <= 14) {
+          r = 154; g = 45; b = 31;
+        }
+        // Warm brass window (right)
+        if (y >= 18 && y <= 22 && x >= 17 && x <= 21) {
+          r = 232; g = 172; b = 78;
+        }
+      }
+
+      setPixel(x, y, r, g, b, 255);
+    }
+  }
+
+  return buf;
+}
+
 function buildStartBatContent() {
   return `@echo off
 setlocal EnableExtensions
@@ -52,6 +187,7 @@ set "APP_DIR=%SCRIPT_DIR%\\app"
 set "NODE_EXE=%APP_DIR%\\node\\node.exe"
 set "BACKEND_DIR=%APP_DIR%\\backend"
 set "SERVER_JS=%BACKEND_DIR%\\src\\server.js"
+set "LAUNCHER_VBS=%APP_DIR%\\launch-server.vbs"
 set "FRONTEND_DIST_DIR=%APP_DIR%\\frontend\\dist"
 set "ALMACEN_DATA_DIR=%LOCALAPPDATA%\\AlmacenDonPepe\\data"
 set "PORT=${SERVER_PORT}"
@@ -95,28 +231,164 @@ if not exist "%ALMACEN_DATA_DIR%" (
 REM Verificar si Almacen Don Pepe ya esta corriendo en el puerto ${SERVER_PORT}
 "%NODE_EXE%" -e "fetch(process.argv[1], { signal: AbortSignal.timeout(1500) }).then(async (r) => { if (!r.ok) process.exit(1); const d = await r.json(); process.exit(d && d.status === 'ok' && d.database ? 0 : 1); }).catch(() => process.exit(1));" "%HEALTH_URL%" >nul 2>&1
 if not errorlevel 1 (
-  echo Almacen Don Pepe ya esta iniciado. Abriendo en el navegador...
-  start "" "%APP_URL%"
-  exit /b 0
+  goto :open_app_window
 )
 
-echo Iniciando servidor local de Almacen Don Pepe en %APP_URL% ...
-echo Carpeta de datos: "%ALMACEN_DATA_DIR%"
-start "Almacen Don Pepe - Servidor" /min /D "%BACKEND_DIR%" cmd /c ""%NODE_EXE%" "src\\server.js" || pause"
+REM Iniciar servidor local silenciosamente en segundo plano (sin ventana negra en la barra de tareas)
+if exist "%LAUNCHER_VBS%" (
+  wscript.exe //B //NoLogo "%LAUNCHER_VBS%"
+) else (
+  start "Almacen Don Pepe - Servidor" /min /D "%BACKEND_DIR%" cmd /c ""%NODE_EXE%" "src\\server.js" || pause"
+)
 
-REM Esperar hasta 10 segundos a que el servidor responda en /api/health
-"%NODE_EXE%" -e "const url = process.argv[1]; const deadline = Date.now() + 10000; (async () => { while (Date.now() < deadline) { try { const r = await fetch(url, { signal: AbortSignal.timeout(1000) }); if (r.ok) { const d = await r.json(); if (d && d.status === 'ok' && d.database) process.exit(0); } } catch {} await new Promise((res) => setTimeout(res, 400)); } process.exit(1); })();" "%HEALTH_URL%" >nul 2>&1
+REM Esperar hasta 15 segundos a que el servidor responda en /api/health
+"%NODE_EXE%" -e "const url = process.argv[1]; const deadline = Date.now() + 15000; (async () => { while (Date.now() < deadline) { try { const r = await fetch(url, { signal: AbortSignal.timeout(1000) }); if (r.ok) { const d = await r.json(); if (d && d.status === 'ok' && d.database) process.exit(0); } } catch {} await new Promise((res) => setTimeout(res, 400)); } process.exit(1); })();" "%HEALTH_URL%" >nul 2>&1
 if errorlevel 1 (
   echo.
-  echo [ERROR] El servidor no respondio en %APP_URL% despues de 10 segundos.
-  echo Verifique si otro programa esta usando el puerto %PORT% o revise la ventana "Almacen Don Pepe - Servidor".
+  echo [ERROR] El servidor no respondio en %APP_URL% despues de 15 segundos.
+  echo Revise el registro de diagnostico en:
+  echo   "%ALMACEN_DATA_DIR%\\server.log"
   echo.
   pause
   exit /b 1
 )
 
-echo Servidor listo. Abriendo Almacen Don Pepe en el navegador...
-start "" "%APP_URL%"
+:open_app_window
+REM Abrir en ventana de aplicacion limpia (Edge o Chrome --app=) para evitar pestanas y barra de direcciones
+set "APP_BROWSER="
+if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" set "APP_BROWSER=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"
+if not defined APP_BROWSER if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" set "APP_BROWSER=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"
+if not defined APP_BROWSER if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" set "APP_BROWSER=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"
+if not defined APP_BROWSER if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" set "APP_BROWSER=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"
+if not defined APP_BROWSER if exist "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe" set "APP_BROWSER=%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"
+
+if defined APP_BROWSER (
+  start "" "%APP_BROWSER%" --app="%APP_URL%" --window-size=1366,820
+) else (
+  start "" "%APP_URL%"
+)
+exit /b 0
+`;
+}
+
+function buildRestoreBatContent() {
+  return `@echo off
+setlocal EnableExtensions
+chcp 65001 >nul
+
+title Restaurar Respaldo - Almacen Don Pepe
+
+set "SCRIPT_DIR=%~dp0"
+if "%SCRIPT_DIR:~-1%"=="\\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
+
+if not defined LOCALAPPDATA (
+  echo [ERROR] No se encontro la variable LOCALAPPDATA de Windows.
+  pause
+  exit /b 1
+)
+
+set "INSTALL_ROOT=%LOCALAPPDATA%\\AlmacenDonPepe"
+set "DATA_DIR=%INSTALL_ROOT%\\data"
+set "STOP_BAT=%INSTALL_ROOT%\\Detener-Almacen-Don-Pepe.bat"
+if not exist "%STOP_BAT%" set "STOP_BAT=%SCRIPT_DIR%\\Detener-Almacen-Don-Pepe.bat"
+
+echo ========================================================
+echo   Restaurar Respaldo de Almacen Don Pepe
+echo ========================================================
+echo.
+echo Acepta un archivo ".zip" (respaldo completo con fotos)
+echo o un archivo ".db" (respaldo de base de datos).
+echo.
+
+set "BACKUP_FILE=%~1"
+if not defined BACKUP_FILE (
+  echo Seleccione el archivo de respaldo en la ventana que se abrira...
+  for /f "usebackq delims=" %%F in (\`powershell.exe -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; $dlg = New-Object System.Windows.Forms.OpenFileDialog; $dlg.Title = 'Seleccionar respaldo de Almacen Don Pepe'; $dlg.Filter = 'Respaldos Almacen Don Pepe (*.zip;*.db)|*.zip;*.db|Todos (*.*)|*.*'; if ($dlg.ShowDialog() -eq 'OK') { Write-Output $dlg.FileName }"\`) do set "BACKUP_FILE=%%F"
+)
+
+if not defined BACKUP_FILE (
+  echo Operacion cancelada: no se selecciono ningun archivo.
+  pause
+  exit /b 0
+)
+
+if not exist "%BACKUP_FILE%" (
+  echo [ERROR] No se encontro el archivo: "%BACKUP_FILE%"
+  pause
+  exit /b 1
+)
+
+echo Archivo seleccionado:
+echo   "%BACKUP_FILE%"
+echo.
+echo Antes de restaurar se detendra el servidor y se guardara una
+echo copia de seguridad de los datos actuales en "%INSTALL_ROOT%".
+echo.
+set /p "CONFIRM=Escriba SI para continuar con la restauracion: "
+if /I not "%CONFIRM%"=="SI" (
+  echo Restauracion cancelada. No se modifico ningun archivo.
+  pause
+  exit /b 0
+)
+
+if exist "%STOP_BAT%" (
+  echo Deteniendo Almacen Don Pepe de forma segura...
+  call "%STOP_BAT%" --quiet
+)
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$ErrorActionPreference = 'Stop';" ^
+  "$src = $env:BACKUP_FILE;" ^
+  "$dataDir = $env:DATA_DIR;" ^
+  "$rootDir = $env:INSTALL_ROOT;" ^
+  "$ext = [System.IO.Path]::GetExtension($src).ToLowerInvariant();" ^
+  "if ($ext -ne '.zip' -and $ext -ne '.db') { throw 'El archivo debe terminar en .zip o .db' };" ^
+  "New-Item -ItemType Directory -Force -Path $dataDir | Out-Null;" ^
+  "$stamp = Get-Date -Format 'yyyyMMdd-HHmmss';" ^
+  "$safetyDir = Join-Path $rootDir ('data.antes-de-restaurar-' + $stamp);" ^
+  "if (Test-Path (Join-Path $dataDir 'store.db')) { Copy-Item -Path $dataDir -Destination $safetyDir -Recurse -Force; Write-Host ('Copia previa guardada en: ' + $safetyDir) };" ^
+  "$checkSqlite = { param($p) $bytes = [System.IO.File]::ReadAllBytes($p); if ($bytes.Length -lt 16) { throw 'Archivo de base de datos demasiado pequeno.' }; $magic = [System.Text.Encoding]::ASCII.GetString($bytes, 0, 15); if ($magic -ne 'SQLite format 3') { throw 'El archivo store.db no es una base de datos SQLite valida.' } };" ^
+  "if ($ext -eq '.zip') {" ^
+  "  $tmp = Join-Path $env:TEMP ('almacen-restore-' + $stamp);" ^
+  "  if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force };" ^
+  "  Expand-Archive -Path $src -DestinationPath $tmp -Force;" ^
+  "  $zipDb = Join-Path $tmp 'store.db';" ^
+  "  if (-not (Test-Path $zipDb)) { Remove-Item $tmp -Recurse -Force; throw 'El archivo .zip no contiene store.db.' };" ^
+  "  & $checkSqlite $zipDb;" ^
+  "  Remove-Item (Join-Path $dataDir 'store.db-wal') -Force -ErrorAction SilentlyContinue;" ^
+  "  Remove-Item (Join-Path $dataDir 'store.db-shm') -Force -ErrorAction SilentlyContinue;" ^
+  "  Copy-Item -Path $zipDb -Destination (Join-Path $dataDir 'store.db') -Force;" ^
+  "  $zipImgs = Join-Path $tmp 'product-images';" ^
+  "  if (Test-Path $zipImgs) {" ^
+  "    $destImgs = Join-Path $dataDir 'product-images';" ^
+  "    New-Item -ItemType Directory -Force -Path $destImgs | Out-Null;" ^
+  "    Copy-Item -Path (Join-Path $zipImgs '*') -Destination $destImgs -Recurse -Force -ErrorAction SilentlyContinue;" ^
+  "  };" ^
+  "  Remove-Item $tmp -Recurse -Force;" ^
+  "  Write-Host 'Base de datos y fotos restauradas correctamente.';" ^
+  "} else {" ^
+  "  & $checkSqlite $src;" ^
+  "  Remove-Item (Join-Path $dataDir 'store.db-wal') -Force -ErrorAction SilentlyContinue;" ^
+  "  Remove-Item (Join-Path $dataDir 'store.db-shm') -Force -ErrorAction SilentlyContinue;" ^
+  "  Copy-Item -Path $src -Destination (Join-Path $dataDir 'store.db') -Force;" ^
+  "  Write-Host 'Base de datos restaurada correctamente (las fotos locales existentes se conservaron).';" ^
+  "}"
+
+if errorlevel 1 (
+  echo.
+  echo [ERROR] No se pudo completar la restauracion. Sus datos previos estan resguardados.
+  echo.
+  pause
+  exit /b 1
+)
+
+echo.
+echo ========================================================
+echo   Restauracion completada con exito
+echo ========================================================
+echo Ya puede abrir "Almacen Don Pepe" desde el Escritorio.
+echo.
+pause
 exit /b 0
 `;
 }
@@ -246,6 +518,7 @@ if not defined LOCALAPPDATA (
 set "SOURCE_APP=%SCRIPT_DIR%\\app"
 set "SOURCE_START=%SCRIPT_DIR%\\Iniciar-Almacen-Don-Pepe.bat"
 set "SOURCE_STOP=%SCRIPT_DIR%\\Detener-Almacen-Don-Pepe.bat"
+set "SOURCE_RESTORE=%SCRIPT_DIR%\\Restaurar-Respaldo.bat"
 
 set "INSTALL_ROOT=%LOCALAPPDATA%\\AlmacenDonPepe"
 set "INSTALL_APP=%INSTALL_ROOT%\\app"
@@ -395,12 +668,17 @@ if errorlevel 1 (
   exit /b 1
 )
 
+if exist "%SOURCE_RESTORE%" (
+  copy /Y "%SOURCE_RESTORE%" "%INSTALL_ROOT%\\Restaurar-Respaldo.bat" >nul
+)
+
 REM 6. Crear acceso directo en el Escritorio (compatible con Escritorio en OneDrive y Windows 11)
 echo Creando acceso directo en el Escritorio...
 set "SHORTCUT_TARGET=%INSTALL_ROOT%\\Iniciar-Almacen-Don-Pepe.bat"
 set "SHORTCUT_WORKDIR=%INSTALL_ROOT%"
-set "SHORTCUT_ICON=%INSTALL_APP%\\node\\node.exe,0"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$desktop = [Environment]::GetFolderPath('Desktop'); if (-not $desktop) { exit 1 }; $shell = New-Object -ComObject WScript.Shell; $lnkPath = Join-Path $desktop 'Almacen Don Pepe.lnk'; $shortcut = $shell.CreateShortcut($lnkPath); $shortcut.TargetPath = $env:SHORTCUT_TARGET; $shortcut.WorkingDirectory = $env:SHORTCUT_WORKDIR; $shortcut.Description = 'Iniciar Almacen Don Pepe'; $shortcut.IconLocation = $env:SHORTCUT_ICON; $shortcut.Save();"
+set "SHORTCUT_ICON=%INSTALL_APP%\\almacen.ico"
+if not exist "%SHORTCUT_ICON%" set "SHORTCUT_ICON=%INSTALL_APP%\\node\\node.exe,0"
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$desktop = [Environment]::GetFolderPath('Desktop'); if (-not $desktop) { exit 1 }; $shell = New-Object -ComObject WScript.Shell; $lnkPath = Join-Path $desktop 'Almacen Don Pepe.lnk'; $shortcut = $shell.CreateShortcut($lnkPath); $shortcut.TargetPath = $env:SHORTCUT_TARGET; $shortcut.WorkingDirectory = $env:SHORTCUT_WORKDIR; $shortcut.WindowStyle = 7; $shortcut.Description = 'Iniciar Almacen Don Pepe'; $shortcut.IconLocation = $env:SHORTCUT_ICON; $shortcut.Save();"
 if errorlevel 1 (
   echo.
   echo [AVISO] La aplicacion se instalo correctamente, pero no se pudo crear el acceso directo en el Escritorio.
@@ -518,7 +796,15 @@ function assembleReleaseBundle() {
     force: true,
   });
 
-  console.log('[release] Writing Windows installer and launcher scripts...');
+  console.log('[release] Writing silent launcher, app icon, and Windows scripts...');
+  writeBatchFile(
+    join(BUNDLE_APP_DIR, 'launch-server.vbs'),
+    buildLaunchServerVbsContent()
+  );
+  writeFileSync(
+    join(BUNDLE_APP_DIR, 'almacen.ico'),
+    buildAlmacenIcoBuffer()
+  );
   writeBatchFile(
     join(BUNDLE_DIR, 'Instalar-Almacen-Don-Pepe.bat'),
     buildInstallBatContent()
@@ -531,6 +817,10 @@ function assembleReleaseBundle() {
     join(BUNDLE_DIR, 'Detener-Almacen-Don-Pepe.bat'),
     buildStopBatContent()
   );
+  writeBatchFile(
+    join(BUNDLE_DIR, 'Restaurar-Respaldo.bat'),
+    buildRestoreBatContent()
+  );
 
   // Verify critical outputs
   const requiredPaths = [
@@ -538,9 +828,12 @@ function assembleReleaseBundle() {
     join(targetBackendDir, 'package.json'),
     join(targetBackendDir, 'src', 'server.js'),
     join(targetFrontendDistDir, 'index.html'),
+    join(BUNDLE_APP_DIR, 'launch-server.vbs'),
+    join(BUNDLE_APP_DIR, 'almacen.ico'),
     join(BUNDLE_DIR, 'Instalar-Almacen-Don-Pepe.bat'),
     join(BUNDLE_DIR, 'Iniciar-Almacen-Don-Pepe.bat'),
     join(BUNDLE_DIR, 'Detener-Almacen-Don-Pepe.bat'),
+    join(BUNDLE_DIR, 'Restaurar-Respaldo.bat'),
   ];
 
   for (const requiredPath of requiredPaths) {

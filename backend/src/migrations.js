@@ -342,6 +342,197 @@ const MIGRATIONS = [
         ON sales_log (fiado_ledger_id);
     `,
   },
+  {
+    version: 8,
+    name: '008_distributors_categories_and_checkout_id',
+    requiresForeignKeysOff: true,
+    sql: `
+      CREATE TABLE products_new (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        barcode TEXT UNIQUE,
+        category TEXT NOT NULL CHECK (
+          category IN ('abarrotes', 'verduras', 'frutas', 'pan', 'bebidas', 'confites', 'otros')
+        ),
+        pricing_mode TEXT NOT NULL CHECK (pricing_mode IN ('unit', 'weight_g', 'bundle', 'pan')),
+        sale_price_clp INTEGER NOT NULL CHECK (sale_price_clp > 0),
+        cost_clp INTEGER NOT NULL DEFAULT 0 CHECK (cost_clp >= 0),
+        stock_amount INTEGER NOT NULL DEFAULT 0,
+        min_stock_amount INTEGER CHECK (min_stock_amount IS NULL OR min_stock_amount > 0),
+        supplier_name TEXT CHECK (supplier_name IS NULL OR length(trim(supplier_name)) > 0),
+        default_pack_size INTEGER CHECK (default_pack_size IS NULL OR default_pack_size > 0),
+        quick_access INTEGER NOT NULL DEFAULT 0 CHECK (quick_access IN (0, 1)),
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        updated_by_operator_id INTEGER REFERENCES operators(id) ON DELETE RESTRICT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      INSERT INTO products_new (
+        id,
+        name,
+        barcode,
+        category,
+        pricing_mode,
+        sale_price_clp,
+        cost_clp,
+        stock_amount,
+        min_stock_amount,
+        supplier_name,
+        default_pack_size,
+        quick_access,
+        active,
+        updated_by_operator_id,
+        created_at,
+        updated_at
+      )
+      SELECT
+        id,
+        name,
+        barcode,
+        category,
+        pricing_mode,
+        sale_price_clp,
+        cost_clp,
+        stock_amount,
+        min_stock_amount,
+        NULL,
+        NULL,
+        quick_access,
+        active,
+        updated_by_operator_id,
+        created_at,
+        updated_at
+      FROM products;
+
+      DROP TABLE products;
+      ALTER TABLE products_new RENAME TO products;
+
+      CREATE INDEX IF NOT EXISTS idx_products_active_name
+        ON products (active, name);
+
+      CREATE INDEX IF NOT EXISTS idx_products_category
+        ON products (category);
+
+      CREATE INDEX IF NOT EXISTS idx_products_supplier_name
+        ON products (supplier_name);
+
+      ALTER TABLE sales_log
+        ADD COLUMN checkout_id TEXT;
+
+      CREATE INDEX IF NOT EXISTS idx_sales_log_checkout_id
+        ON sales_log (checkout_id);
+    `,
+  },
+  {
+    version: 9,
+    name: '009_performance_indexes',
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_sales_log_sold_at_summary
+        ON sales_log (sold_at, payment_method, total_clp);
+
+      CREATE INDEX IF NOT EXISTS idx_fiado_ledger_customer_covering
+        ON fiado_ledger (customer_id, created_at ASC, id ASC, entry_type, amount_clp);
+
+      CREATE INDEX IF NOT EXISTS idx_purchases_product_timeline
+        ON purchases (
+          product_id,
+          purchased_at ASC,
+          id ASC,
+          computed_unit_cost_clp,
+          source_type,
+          supplier_name,
+          pricing_mode
+        );
+
+      CREATE INDEX IF NOT EXISTS idx_purchases_source_purchased_id
+        ON purchases (source_type, purchased_at DESC, id DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_merma_log_reason_logged_id
+        ON merma_log (reason, logged_at DESC, id DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_products_active_quick_name
+        ON products (active DESC, quick_access DESC, name COLLATE NOCASE ASC);
+
+      CREATE INDEX IF NOT EXISTS idx_products_active_category_quick_name
+        ON products (active DESC, category, quick_access DESC, name COLLATE NOCASE ASC);
+    `,
+  },
+  {
+    version: 10,
+    name: '010_store_settings',
+    sql: `
+      CREATE TABLE IF NOT EXISTS store_settings (
+        key TEXT PRIMARY KEY CHECK (length(trim(key)) > 0),
+        value TEXT NOT NULL,
+        updated_by_operator_id INTEGER REFERENCES operators(id) ON DELETE RESTRICT,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_store_settings_updated_by
+        ON store_settings (updated_by_operator_id);
+    `,
+  },
+  {
+    version: 11,
+    name: '011_product_images',
+    sql: `
+      ALTER TABLE products
+        ADD COLUMN image_filename TEXT;
+    `,
+  },
+  {
+    version: 12,
+    name: '012_product_brand_and_format',
+    sql: `
+      ALTER TABLE products
+        ADD COLUMN brand TEXT CHECK (brand IS NULL OR length(trim(brand)) > 0);
+
+      ALTER TABLE products
+        ADD COLUMN format_label TEXT CHECK (format_label IS NULL OR length(trim(format_label)) > 0);
+
+      ALTER TABLE products
+        ADD COLUMN product_group TEXT CHECK (product_group IS NULL OR length(trim(product_group)) > 0);
+
+      CREATE INDEX IF NOT EXISTS idx_products_brand
+        ON products (brand);
+
+      CREATE INDEX IF NOT EXISTS idx_products_group
+        ON products (product_group);
+    `,
+  },
+  {
+    version: 13,
+    name: '013_soft_delete_records',
+    sql: `
+      ALTER TABLE fiado_customers
+        ADD COLUMN deleted_at TEXT;
+
+      ALTER TABLE fiado_customers
+        ADD COLUMN deleted_by_operator_id INTEGER REFERENCES operators(id) ON DELETE RESTRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_fiado_customers_deleted_at
+        ON fiado_customers (deleted_at);
+
+      ALTER TABLE products
+        ADD COLUMN deleted_at TEXT;
+
+      ALTER TABLE products
+        ADD COLUMN deleted_by_operator_id INTEGER REFERENCES operators(id) ON DELETE RESTRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_products_deleted_at
+        ON products (deleted_at);
+
+      ALTER TABLE operators
+        ADD COLUMN deleted_at TEXT;
+
+      ALTER TABLE operators
+        ADD COLUMN deleted_by_operator_id INTEGER REFERENCES operators(id) ON DELETE RESTRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_operators_deleted_at
+        ON operators (deleted_at);
+    `,
+  },
 ];
 
 /**

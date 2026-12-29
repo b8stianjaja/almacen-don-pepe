@@ -30,9 +30,10 @@ export function sendJson(res, statusCode, payload, extraHeaders = {}) {
 /**
  * Reads and parses a JSON request body with strict byte limits.
  * @param {import('node:http').IncomingMessage} req
+ * @param {{ maxBytes?: number }} [options]
  * @returns {Promise<Record<string, unknown>>}
  */
-export function readJsonBody(req) {
+export function readJsonBody(req, { maxBytes = MAX_JSON_BODY_BYTES } = {}) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let totalBytes = 0;
@@ -52,8 +53,8 @@ export function readJsonBody(req) {
       }
 
       totalBytes += chunk.length;
-      if (totalBytes > MAX_JSON_BODY_BYTES) {
-        req.destroy();
+      if (totalBytes > maxBytes) {
+        req.pause();
         fail(
           new HttpError(
             413,
@@ -73,6 +74,17 @@ export function readJsonBody(req) {
           `Error al leer el cuerpo de la solicitud: ${error.message}`
         )
       );
+    });
+
+    req.on('close', () => {
+      if (!settled && !req.complete) {
+        fail(
+          new HttpError(
+            400,
+            'La conexión se interrumpió antes de completar el envío de datos.'
+          )
+        );
+      }
     });
 
     req.on('end', () => {

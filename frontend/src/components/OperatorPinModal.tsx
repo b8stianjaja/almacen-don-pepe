@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { verifyOperatorPin } from '../api/operators';
+import { useAppConfig } from '../context/AppConfigContext';
 import type { Operator } from '../types/domain';
 import { useModalDialog } from '../utils/useModalDialog';
 import { LockIcon } from './Icons';
@@ -13,7 +14,6 @@ interface OperatorPinModalProps {
   onClose: () => void;
 }
 
-const PIN_LENGTH = 4;
 const KEYPAD_DIGITS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 export function OperatorPinModal({
@@ -24,6 +24,8 @@ export function OperatorPinModal({
   onAuthenticated,
   onClose,
 }: OperatorPinModalProps) {
+  const { config: storeConfig } = useAppConfig();
+  const pinLength = storeConfig.limits.pinLength;
   const [selectedOperatorId, setSelectedOperatorId] = useState<number | null>(
     null
   );
@@ -34,9 +36,23 @@ export function OperatorPinModal({
   const submittingRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
+  const refocusTimerRef = useRef<number | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) {
+    return () => {
+      if (refocusTimerRef.current !== null) {
+        window.clearTimeout(refocusTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Reset PIN form ONLY on open: false -> true so background operator refreshes never wipe typed digits.
+  useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+
+    if (!justOpened) {
       return;
     }
 
@@ -53,6 +69,19 @@ export function OperatorPinModal({
     submittingRef.current = false;
   }, [open, operators, currentOperator]);
 
+  // If the selected operator disappears while modal is open, cleanly fall back to the first active operator.
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    if (
+      selectedOperatorId === null ||
+      !operators.some((operator) => operator.id === selectedOperatorId)
+    ) {
+      setSelectedOperatorId(operators[0]?.id ?? null);
+    }
+  }, [open, operators, selectedOperatorId]);
+
   useModalDialog({
     open,
     busy: isVerifying,
@@ -65,12 +94,15 @@ export function OperatorPinModal({
     return null;
   }
 
+  const selectedOperator =
+    operators.find((operator) => operator.id === selectedOperatorId) ?? null;
+
   const handleDigitClick = (digit: string) => {
     if (isVerifying) {
       return;
     }
     setErrorMessage(null);
-    setPin((prev) => (prev.length < PIN_LENGTH ? `${prev}${digit}` : prev));
+    setPin((prev) => (prev.length < pinLength ? `${prev}${digit}` : prev));
     pinInputRef.current?.focus();
   };
 
@@ -103,8 +135,8 @@ export function OperatorPinModal({
       return;
     }
 
-    if (pin.length !== PIN_LENGTH) {
-      setErrorMessage('Ingrese los 4 dígitos del PIN.');
+    if (pin.length !== pinLength) {
+      setErrorMessage(`Ingrese los ${pinLength} dígitos del PIN.`);
       return;
     }
 
@@ -121,7 +153,11 @@ export function OperatorPinModal({
         error instanceof Error ? error.message : 'No se pudo verificar el PIN.'
       );
       setPin('');
-      window.setTimeout(() => {
+      if (refocusTimerRef.current !== null) {
+        window.clearTimeout(refocusTimerRef.current);
+      }
+      refocusTimerRef.current = window.setTimeout(() => {
+        refocusTimerRef.current = null;
         pinInputRef.current?.focus();
       }, 20);
     } finally {
@@ -216,31 +252,38 @@ export function OperatorPinModal({
             </div>
 
             <div className="field">
-              <label htmlFor="operator-pin-input" className="field-label">
-                2. Ingrese su PIN de 4 dígitos
-              </label>
+              <div className="field-label-row">
+                <label htmlFor="operator-pin-input" className="field-label">
+                  2. Ingrese su PIN de {pinLength} dígitos
+                </label>
+                {selectedOperator && (
+                  <span className="pill pill--info pin-target-pill">
+                    Para: {selectedOperator.name}
+                  </span>
+                )}
+              </div>
               <input
                 ref={pinInputRef}
                 id="operator-pin-input"
                 type="password"
                 inputMode="numeric"
                 autoComplete="off"
-                maxLength={PIN_LENGTH}
+                maxLength={pinLength}
                 className="input input--xl input--numeric pin-input"
                 value={pin}
                 onChange={(event) => {
                   const digitsOnly = event.target.value
                     .replace(/[^\d]/g, '')
-                    .slice(0, PIN_LENGTH);
+                    .slice(0, pinLength);
                   setPin(digitsOnly);
                   setErrorMessage(null);
                 }}
-                placeholder="••••"
+                placeholder={'•'.repeat(pinLength)}
                 disabled={isVerifying}
               />
 
               <div className="pin-dots" aria-hidden="true">
-                {Array.from({ length: PIN_LENGTH }).map((_, index) => (
+                {Array.from({ length: pinLength }).map((_, index) => (
                   <span
                     key={index}
                     className={`pin-dot ${
@@ -262,7 +305,7 @@ export function OperatorPinModal({
                   type="button"
                   className="btn btn--secondary pin-key"
                   onClick={() => handleDigitClick(digit)}
-                  disabled={isVerifying || pin.length >= PIN_LENGTH}
+                  disabled={isVerifying || pin.length >= pinLength}
                 >
                   {digit}
                 </button>
@@ -279,7 +322,7 @@ export function OperatorPinModal({
                 type="button"
                 className="btn btn--secondary pin-key"
                 onClick={() => handleDigitClick('0')}
-                disabled={isVerifying || pin.length >= PIN_LENGTH}
+                disabled={isVerifying || pin.length >= pinLength}
               >
                 0
               </button>
@@ -314,7 +357,7 @@ export function OperatorPinModal({
                 disabled={
                   isVerifying ||
                   selectedOperatorId === null ||
-                  pin.length !== PIN_LENGTH
+                  pin.length !== pinLength
                 }
               >
                 {isVerifying ? 'Verificando…' : 'Activar operador'}

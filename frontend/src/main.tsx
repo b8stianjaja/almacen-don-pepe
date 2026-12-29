@@ -1,7 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { ToastProvider } from './components/ToastContext';
+import { AppConfigProvider } from './context/AppConfigContext';
 import './styles.css';
 
 const rootElement = document.getElementById('root');
@@ -12,8 +14,12 @@ if (!rootElement) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <ToastProvider>
-      <App />
-    </ToastProvider>
+    <ErrorBoundary>
+      <AppConfigProvider>
+        <ToastProvider>
+          <App />
+        </ToastProvider>
+      </AppConfigProvider>
+    </ErrorBoundary>
   </StrictMode>
 );

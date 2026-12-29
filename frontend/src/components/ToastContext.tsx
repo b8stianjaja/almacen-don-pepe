@@ -92,20 +92,26 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           ...prev,
           { id, tone, title, detail, durationMs: resolvedDuration },
         ];
-        if (next.length > MAX_VISIBLE_TOASTS) {
-          const evicted = next.slice(0, next.length - MAX_VISIBLE_TOASTS);
-          for (const oldToast of evicted) {
-            clearTimer(oldToast.id);
-          }
-          return next.slice(-MAX_VISIBLE_TOASTS);
-        }
-        return next;
+        return next.length > MAX_VISIBLE_TOASTS
+          ? next.slice(-MAX_VISIBLE_TOASTS)
+          : next;
       });
 
       scheduleAutoDismiss(id, resolvedDuration);
     },
-    [clearTimer, scheduleAutoDismiss]
+    [scheduleAutoDismiss]
   );
+
+  // Clean up timers for any evicted toasts outside state updaters (StrictMode-pure).
+  useEffect(() => {
+    const liveIds = new Set(toasts.map((item) => item.id));
+    for (const [id, timerId] of timersRef.current) {
+      if (!liveIds.has(id)) {
+        window.clearTimeout(timerId);
+        timersRef.current.delete(id);
+      }
+    }
+  }, [toasts]);
 
   const toastSuccess = useCallback(
     (title: string, detail?: string) => {
