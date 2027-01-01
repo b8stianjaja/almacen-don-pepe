@@ -19,6 +19,9 @@ export const MAX_IMAGE_JSON_BODY_BYTES = 3 * 1024 * 1024; // ~3 MB base64 JSON e
 const PRODUCT_IMAGE_FILENAME_PATTERN =
   /^prod-\d+-[a-f0-9]{16}\.(?:jpg|png|webp)$/;
 
+export const STORE_LOGO_FILENAME_PATTERN =
+  /^store-logo-[a-f0-9]{16}\.(?:jpg|png|webp)$/;
+
 const DATA_URL_PATTERN =
   /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=\s]+)$/;
 
@@ -129,6 +132,109 @@ export function deleteProductImageFileBestEffort(imagesDir, filename) {
       error
     );
   }
+}
+
+export function deleteStoreLogoFileBestEffort(imagesDir, filename) {
+  if (!filename || !STORE_LOGO_FILENAME_PATTERN.test(filename)) {
+    return;
+  }
+  try {
+    const targetPath = resolveSafeImagePath(imagesDir, filename);
+    rmSync(targetPath, { force: true });
+  } catch (error) {
+    console.warn(
+      `[store-logo] Could not remove old logo "${filename}":`,
+      error
+    );
+  }
+}
+
+/**
+ * Validates and persists a content-addressed store logo locally in `data/product-images/`.
+ */
+export function saveStoreLogoFile({ imageDataUrl, imagesDir }) {
+  const { buffer, ext } = decodeAndValidateImageDataUrl(imageDataUrl);
+  const hash = createHash('sha256').update(buffer).digest('hex').slice(0, 16);
+  const filename = `store-logo-${hash}.${ext}`;
+
+  if (!STORE_LOGO_FILENAME_PATTERN.test(filename)) {
+    throw new HttpError(500, 'No se pudo generar un nombre seguro para el logo.');
+  }
+
+  mkdirSync(imagesDir, { recursive: true });
+  const targetPath = resolveSafeImagePath(imagesDir, filename);
+  let wroteNewFile = false;
+
+  if (!existsSync(targetPath)) {
+    const tempPath = `${targetPath}.${randomBytes(4).toString('hex')}.tmp`;
+    try {
+      writeFileSync(tempPath, buffer);
+      renameSync(tempPath, targetPath);
+      wroteNewFile = true;
+    } catch (fsError) {
+      try {
+        rmSync(tempPath, { force: true });
+      } catch (cleanupErr) {
+        console.warn(
+          '[store-logo] Could not remove temp file after write failure:',
+          cleanupErr
+        );
+      }
+      throw fsError;
+    }
+  }
+
+  return {
+    filename,
+    sizeBytes: buffer.byteLength,
+    wroteNewFile,
+  };
+}
+
+/**
+ * Validates and resolves the store logo file for safe streaming.
+ */
+export function resolveStoreLogoFile(imagesDir, rawFilename) {
+  if (
+    typeof rawFilename !== 'string' ||
+    rawFilename.includes('\0') ||
+    rawFilename.includes('/') ||
+    rawFilename.includes('\\') ||
+    !STORE_LOGO_FILENAME_PATTERN.test(rawFilename)
+  ) {
+    throw new HttpError(400, 'El nombre del logo solicitado no es válido.');
+  }
+
+  const fullPath = resolveSafeImagePath(imagesDir, rawFilename);
+  let stats;
+  try {
+    stats = lstatSync(fullPath);
+  } catch (error) {
+    if (
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === 'ENOENT'
+    ) {
+      throw new HttpError(404, 'Logo del almacén no encontrado.');
+    }
+    console.error('[store-logo] Failed to stat logo file:', error);
+    throw new HttpError(500, 'No se pudo acceder al logo del almacén.');
+  }
+
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    throw new HttpError(400, 'Archivo de logo no válido.');
+  }
+
+  const ext = rawFilename.slice(rawFilename.lastIndexOf('.') + 1);
+  const contentType = EXT_TO_CONTENT_TYPE[ext] ?? 'application/octet-stream';
+
+  return {
+    filename: rawFilename,
+    fullPath,
+    contentType,
+    sizeBytes: Number(stats.size),
+  };
 }
 
 /**

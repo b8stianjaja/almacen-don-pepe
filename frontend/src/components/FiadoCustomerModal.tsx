@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAppConfig } from '../context/AppConfigContext';
-import type { FiadoCustomer, FiadoCustomerPayload } from '../types/domain';
-import { formatClp, parseDigitsToInt } from '../utils/format';
+import type {
+  FiadoClientType,
+  FiadoCustomer,
+  FiadoCustomerPayload,
+} from '../types/domain';
+import {
+  FIADO_CLIENT_TYPE_OPTIONS,
+  formatClp,
+  parseDigitsToInt,
+} from '../utils/format';
 import { useModalDialog } from '../utils/useModalDialog';
 
 export type FiadoCustomerFormValues = Omit<FiadoCustomerPayload, 'operatorId'>;
@@ -27,6 +35,9 @@ export function FiadoCustomerModal({
   const [nicknameOrNote, setNicknameOrNote] = useState('');
   const [phone, setPhone] = useState('');
   const [creditLimitInput, setCreditLimitInput] = useState('');
+  const [clientType, setClientType] = useState<FiadoClientType>('vecino');
+  const [authorizedBuyers, setAuthorizedBuyers] = useState('');
+  const [paymentDayNote, setPaymentDayNote] = useState('');
   const [active, setActive] = useState(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -61,12 +72,18 @@ export function FiadoCustomerModal({
           ? String(editingCustomer.creditLimitClp)
           : ''
       );
+      setClientType(editingCustomer.clientType ?? 'vecino');
+      setAuthorizedBuyers(editingCustomer.authorizedBuyers ?? '');
+      setPaymentDayNote(editingCustomer.paymentDayNote ?? '');
       setActive(editingCustomer.active);
     } else {
       setName('');
       setNicknameOrNote('');
       setPhone('');
       setCreditLimitInput('');
+      setClientType('vecino');
+      setAuthorizedBuyers('');
+      setPaymentDayNote('');
       setActive(true);
     }
 
@@ -127,6 +144,11 @@ export function FiadoCustomerModal({
             nicknameOrNote.trim() === '' ? null : nicknameOrNote.trim(),
           phone: phone.trim() === '' ? null : phone.trim(),
           creditLimitClp: parsedCreditLimit,
+          clientType,
+          authorizedBuyers:
+            authorizedBuyers.trim() === '' ? null : authorizedBuyers.trim(),
+          paymentDayNote:
+            paymentDayNote.trim() === '' ? null : paymentDayNote.trim(),
           active,
         },
         editingCustomer?.id ?? null
@@ -220,6 +242,59 @@ export function FiadoCustomerModal({
             />
           </div>
 
+          <div className="field">
+            <span className="field-label">Tipo de cliente</span>
+            <div className="preset-row">
+              {FIADO_CLIENT_TYPE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`chip-btn chip-btn--sm ${
+                    clientType === opt.value ? 'chip-btn--active' : ''
+                  }`}
+                  onClick={() => setClientType(opt.value)}
+                  disabled={isSaving}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="form-grid-2">
+            <div className="field">
+              <label htmlFor="fiado-customer-authorized" className="field-label">
+                Personas autorizadas para retirar (opcional)
+              </label>
+              <input
+                id="fiado-customer-authorized"
+                type="text"
+                className="input"
+                value={authorizedBuyers}
+                onChange={(event) => setAuthorizedBuyers(event.target.value)}
+                placeholder="Ej: Esposa Marta, hijo Matías"
+                maxLength={160}
+                disabled={isSaving}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="fiado-customer-payday" className="field-label">
+                Día habitual de pago (opcional)
+              </label>
+              <input
+                id="fiado-customer-payday"
+                type="text"
+                className="input"
+                value={paymentDayNote}
+                onChange={(event) => setPaymentDayNote(event.target.value)}
+                placeholder="Ej: Viernes / Pensión el 20"
+                maxLength={80}
+                disabled={isSaving}
+              />
+            </div>
+          </div>
+
           <div className="form-grid-2">
             <div className="field">
               <label htmlFor="fiado-customer-phone" className="field-label">
@@ -239,7 +314,7 @@ export function FiadoCustomerModal({
 
             <div className="field">
               <label htmlFor="fiado-customer-limit" className="field-label">
-                Tope referencial CLP (opcional)
+                Tope avisado ($) (opcional)
               </label>
               <input
                 id="fiado-customer-limit"

@@ -1,0 +1,1012 @@
+/* ==========================================================================
+   Secondary Views — Catálogo Studio, Libreta de Fiado, Bodega & Analytics
+   ========================================================================== */
+
+/* Catálogo Cards (Radically Clean: Clickable Price + Star + Edit + ··· Menu) */
+.catalog-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
+  gap: 14px;
+}
+
+.catalog-product-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+  overflow: visible;
+  content-visibility: visible;
+  contain: layout style;
+  box-shadow: var(--shadow-xs);
+  transition: transform 150ms var(--ease-ethereal), box-shadow 150ms ease,
+    border-color 150ms ease;
+}
+
+.catalog-product-card--menu-open {
+  position: relative;
+  z-index: 20;
+}
+
+.catalog-product-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-card-hover);
+  border-color: var(--border-strong);
+}
+
+.catalog-card-media-btn {
+  border-radius: 15px 15px 0 0;
+  overflow: hidden;
+}
+
+.catalog-card-title {
+  font-family: var(--font-sans);
+  font-size: 0.98rem;
+  font-weight: 700;
+  line-height: 1.28;
+  color: var(--text-primary);
+}
+
+.catalog-card-price-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--brand-primary);
+  font-family: var(--font-mono);
+  font-size: 1.15rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: color 130ms ease, background-color 130ms ease, padding 130ms ease;
+}
+
+.catalog-card-price-btn:hover {
+  background-color: var(--gold-soft);
+  color: var(--gold-text);
+  padding: 4px 10px;
+}
+
+.catalog-card-price-btn svg {
+  opacity: 0;
+  transition: opacity 130ms ease;
+}
+
+.catalog-card-price-btn:hover svg {
+  opacity: 1;
+}
+
+.catalog-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-default);
+}
+
+.catalog-card-actions .btn--edit-main {
+  flex: 1;
+}
+
+/* Libreta de Fiado (Dignified Neighborhood Ledger) */
+.fiado-detail-header {
+  background: linear-gradient(180deg, #fffdf8 0%, #faf5ec 100%);
+}
+
+.fiado-metric-value {
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+
+.fiado-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.immutable-notice {
+  background-color: var(--gold-soft);
+  border: 1px solid var(--gold-border);
+  border-left: 4px solid var(--gold-accent);
+  color: #5b3e0d;
+  border-radius: 11px;
+  padding: 10px 14px;
+  font-size: 0.86rem;
+}
+
+/* Executive KPI Strip & Analytics Charts */
+.metric-strip {
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-default);
+}
+
+.metric-cell--brand {
+  border-top: 3px solid var(--brand-primary);
+  box-shadow: none;
+}
+
+.supplier-card--core {
+  border-top: 1px solid var(--border-default);
+  box-shadow: var(--shadow-xs), inset 0 3px 0 var(--brand-primary);
+}
+
+.kpi-value {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+
+.analytics-chart-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: 16px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-xs);
+}
+
+.analytics-chart-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.analytics-chart-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.08rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.analytics-chart-subtitle {
+  margin: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.analytics-chart-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.analytics-chart-tooltip {
+  position: absolute;
+  pointer-events: none;
+  z-index: 20;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background-color: #16332b;
+  color: #faf6ee;
+  border: 1px solid rgba(229, 195, 130, 0.45);
+  box-shadow: 0 10px 24px rgba(15, 28, 24, 0.25);
+  font-size: 0.78rem;
+  line-height: 1.35;
+  white-space: nowrap;
+  transform: translate(-50%, -108%);
+}
+
+.analytics-chart-tooltip strong {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 0.9rem;
+  color: #f0cb78;
+}
+
+.analytics-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.analytics-charts-grid .analytics-chart-card--wide {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 960px) {
+  .analytics-charts-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Operator PIN Modal Polish */
+.pin-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  background-color: var(--bg-rail);
+  transition: transform 140ms var(--ease-ethereal), background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.pin-dot--filled {
+  background-color: var(--brand-primary);
+  border-color: var(--gold-accent);
+  transform: scale(1.16);
+  box-shadow: 0 0 0 4px rgba(196, 138, 41, 0.16);
+}
+
+/* Refined Tables */
+.catalog-table th,
+.recent-sales-table th {
+  font-size: 0.74rem;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  background-color: #faf5ec;
+}
+
+.catalog-table tbody tr:hover,
+.recent-sales-table tbody tr:hover {
+  background-color: #fbf6ec;
+}
+
+.price-strong {
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+
+/* Product Media Frames — Warm Tone Harmony */
+.product-media {
+  border-radius: 12px;
+}
+
+.star-toggle-btn {
+  border-radius: 9px;
+}
+
+.star-toggle-btn--active {
+  color: #c48a29;
+  background-color: var(--gold-soft);
+}
+
+/* ==========================================================================
+   Smart Purchasing, Bulk Price Simulator & Product Dossier Enhancements
+   ========================================================================== */
+.link-btn-plain {
+  appearance: none;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.link-btn-plain:hover strong {
+  color: var(--brand-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.catalog-card-title-btn {
+  display: block;
+  width: 100%;
+}
+
+.batch-shipping-row {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.batch-line-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.batch-line-card--highlight {
+  border-color: var(--success-border);
+  box-shadow: 0 0 0 2px rgba(21, 122, 75, 0.18);
+  transition: border-color 220ms ease, box-shadow 220ms ease;
+}
+
+.batch-sale-price-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background-color: var(--bg-rail);
+  border: 1px solid var(--border-default);
+}
+
+.batch-sale-price-input-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.batch-sale-price-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.batch-line-footer-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.batch-line-note-row {
+  margin-top: 2px;
+}
+
+.inline-price-editor-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.inline-price-suggest-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.catalog-card-inline-price .inline-price-suggest-row {
+  justify-content: flex-start;
+  margin: 6px 0;
+}
+
+.bulk-price-modal-card {
+  width: min(920px, 100%);
+}
+
+.bulk-price-rule-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background-color: var(--bg-rail);
+  border: 1px solid var(--border-default);
+}
+
+.bulk-price-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 18px;
+}
+
+.bulk-rule-input-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.bulk-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.bulk-price-table-wrap {
+  max-height: 46vh;
+  overflow-y: auto;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+}
+
+.bulk-price-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-default);
+}
+
+.bulk-price-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.product-detail-kpis {
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
+}
+
+.product-detail-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.product-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-default);
+}
+
+@media (max-width: 720px) {
+  .batch-shipping-row {
+    grid-template-columns: 1fr;
+  }
+
+  .bulk-rule-actions {
+    margin-left: 0;
+  }
+}
+
+/* ==========================================================================
+   Multi-Supplier Directory, Order Criteria & Smart Order Builder
+   ========================================================================== */
+.sup-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  margin-bottom: 14px;
+}
+
+.sup-cat-select {
+  width: auto;
+  min-width: 175px;
+  height: 36px;
+  font-size: 0.85rem;
+}
+
+.sup-card-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.sup-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+}
+
+.sup-card-criteria {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background-color: var(--bg-rail);
+  border: 1px solid var(--border-default);
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.sup-weekday-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sup-day-pill {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease,
+    color 120ms ease;
+}
+
+.sup-day-pill--active {
+  background-color: var(--gold-accent);
+  border-color: var(--gold-accent);
+  color: #ffffff;
+}
+
+.sup-day-pill--delivery {
+  background-color: var(--brand-primary);
+  border-color: var(--brand-primary);
+  color: #faf6ee;
+}
+
+.invoice-card--overdue {
+  border-color: var(--danger-border);
+  border-left: 4px solid var(--danger-bg);
+}
+
+.order-builder-top-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ord-add-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ord-min-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-default);
+}
+
+.ord-min-bar--warn {
+  background-color: var(--warning-soft);
+  border-color: var(--warning-border);
+  color: var(--warning-text);
+}
+
+.ord-min-bar--ok {
+  background-color: var(--success-soft);
+  border-color: var(--success-border);
+  color: var(--success-text);
+}
+
+.ord-min-bar-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.88rem;
+}
+
+.ord-min-track {
+  height: 8px;
+  border-radius: 999px;
+  background-color: rgba(26, 24, 21, 0.1);
+  overflow: hidden;
+}
+
+.ord-min-fill {
+  height: 100%;
+  border-radius: 999px;
+  background-color: currentColor;
+  transition: width 220ms ease;
+}
+
+.ord-qty-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  justify-content: flex-end;
+}
+
+.ord-submit-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-default);
+  background-color: var(--bg-rail);
+}
+
+.ord-total-est {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 1.35rem;
+  color: var(--brand-primary);
+}
+
+.ord-history-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+  padding-top: 18px;
+  border-top: 1px dashed var(--border-strong);
+}
+
+@media (max-width: 720px) {
+  .ord-add-inline {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* ==========================================================================
+   Feria Cost & Price Calculator Modal ("Llegué de la Feria")
+   ========================================================================== */
+
+.feria-modal-card {
+  max-width: 980px;
+  max-height: 92dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.feria-modal-tabs {
+  align-self: flex-start;
+  flex-shrink: 0;
+}
+
+.feria-modal-body,
+.feria-calc-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  min-height: 0;
+  padding-right: 2px;
+}
+
+.feria-trip-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background-color: var(--bg-rail);
+  border: 1px solid var(--border-default);
+}
+
+.feria-picker-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+}
+
+.feria-picker-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.feria-picker-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.feria-quick-create-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background-color: #f4fbf6;
+  border: 1px solid var(--success-border);
+}
+
+.feria-rows-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.feria-row-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 14px;
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-xs);
+}
+
+.feria-row-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.feria-row-inputs {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.7fr) minmax(170px, 1.4fr) minmax(130px, 1fr) minmax(140px, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+
+.feria-row-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-default);
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+.feria-row-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+
+.feria-modal-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-default);
+}
+
+.feria-total-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 16px;
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+}
+
+.feria-grand-total strong {
+  font-family: var(--font-mono);
+  font-size: 1.2rem;
+  color: var(--brand-primary);
+}
+
+.feria-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.feria-calc-readout {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(280px, 1.25fr);
+  gap: 16px;
+  padding: 18px 20px;
+  border-radius: 18px;
+  background:
+    radial-gradient(ellipse 90% 90% at 85% 0%, rgba(221, 166, 70, 0.16), transparent 60%),
+    linear-gradient(155deg, #17352d 0%, #0f241e 100%);
+  color: #fffdf8;
+  border: 1px solid rgba(229, 195, 130, 0.28);
+}
+
+.feria-calc-hero {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+
+.feria-calc-sub {
+  font-size: 0.84rem;
+  color: #d6c59e;
+}
+
+.feria-calc-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.feria-calc-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.feria-calc-stat span {
+  font-size: 0.74rem;
+  color: rgba(255, 253, 248, 0.75);
+}
+
+.feria-calc-stat strong {
+  font-family: var(--font-mono);
+  font-size: 1.12rem;
+  color: #fffdf8;
+}
+
+@media (max-width: 900px) {
+  .feria-row-inputs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .feria-calc-readout {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .feria-row-inputs {
+    grid-template-columns: 1fr;
+  }
+
+  .feria-calc-stats {
+    grid-template-columns: 1fr;
+  }
+}
+
+.feria-starters-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.feria-row-card--partial {
+  border-color: var(--warning-border);
+  background-color: #fffbf2;
+}
+
+.feria-pricelist-tab {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.feria-a4-sheet {
+  background-color: #ffffff;
+  border: 1.5px solid #16332b;
+  border-radius: 14px;
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.feria-a4-header {
+  text-align: center;
+  padding-bottom: 12px;
+  border-bottom: 2px solid #16332b;
+}
+
+.feria-a4-title {
+  margin: 4px 0 2px;
+  font-family: var(--font-display);
+  font-size: 1.65rem;
+  font-weight: 800;
+  color: #16332b;
+  letter-spacing: 0.01em;
+}
+
+.feria-a4-date {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #4f5f5a;
+  font-weight: 600;
+}
+
+.feria-a4-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.feria-a4-section-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #16332b;
+}
+
+.feria-a4-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.feria-a4-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1.5px solid #d2d9d5;
+  background-color: #fafcfb;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  break-inside: avoid;
+}
+
+.feria-a4-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.feria-a4-name {
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: #16332b;
+}
+
+.feria-a4-price {
+  font-family: var(--font-mono);
+  font-size: 1.55rem;
+  font-weight: 800;
+  color: #0e5a36;
+  line-height: 1.05;
+}
+
+.feria-a4-price span {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: #4f5f5a;
+}
+
+@media print {
+  body.printing-feria-prices .app-shell,
+  body.printing-feria-prices .no-print {
+    display: none !important;
+  }
+
+  body.printing-feria-prices .feria-modal-backdrop {
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+  }
+
+  body.printing-feria-prices .feria-modal-card {
+    max-width: none !important;
+    max-height: none !important;
+    box-shadow: none !important;
+    border: none !important;
+    padding: 0 !important;
+  }
+
+  body.printing-feria-prices .feria-pricelist-tab {
+    overflow: visible !important;
+  }
+
+  body.printing-feria-prices .feria-a4-sheet {
+    border: 2px solid #000000 !important;
+    padding: 16px !important;
+  }
+
+  body.printing-feria-prices .feria-a4-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  }
+}

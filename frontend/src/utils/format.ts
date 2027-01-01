@@ -1,10 +1,18 @@
 import type {
+  CashMovementCategory,
+  CashMovementType,
+  CategoryColorToken,
+  CategoryIconKey,
+  FiadoClientType,
   FiadoEntryType,
+  FiadoPaymentMethod,
   MermaReason,
   PaymentMethod,
   PricingMode,
+  Product,
   ProductCategory,
   PurchaseSourceType,
+  StoreCategory,
   StoreConfig,
 } from '../types/domain';
 
@@ -52,48 +60,178 @@ export let SUPPLIER_PRESETS: readonly string[] = [
   'Coca-Cola',
   'CCU',
   'Fruna',
+  'Evercrisp',
+  'Soprole',
+  'Colún',
   'Feria',
   'Panadería',
   'Mayorista',
 ];
 
 export let PRODUCT_GROUP_PRESETS: readonly string[] = [
+  'Bebida',
+  'Energética',
+  'Agua mineral',
+  'Jugo',
+  'Galletas',
+  'Chocolate',
+  'Alfajor',
+  'Dulces',
+  'Helado',
+  'Snack',
+  'Papas fritas',
   'Mayonesa',
   'Ketchup',
-  'Mostaza',
-  'Salsa de tomate',
-  'Bebida',
-  'Jugo',
   'Fideos',
   'Arroz',
   'Aceite',
   'Leche',
-  'Galletas',
-  'Helado',
+  'Yogurt',
+  'Aseo',
 ];
 
 export let FORMAT_PRESETS: readonly string[] = [
-  '200 g',
-  '250 g',
-  '400 g',
-  '500 g',
-  '800 g',
-  '1 kg',
+  '220 ml',
+  '250 ml',
   '350 ml',
+  '355 ml',
+  '473 ml',
   '500 ml',
+  '591 ml',
   '1 L',
   '1,5 L',
   '2 L',
   '2,5 L',
+  '3 L',
+  'Ret. 2 L',
+  '200 g',
+  '250 g',
+  '400 g',
+  '500 g',
+  '1 kg',
 ];
 
-export let PACK_SIZE_PRESETS: readonly number[] = [6, 12, 24, 36];
+export let PACK_SIZE_PRESETS: readonly number[] = [6, 8, 9, 12, 18, 20, 24, 30, 36, 50];
+
+export const DEFAULT_STORE_CATEGORIES: readonly StoreCategory[] = [
+  {
+    slug: 'pan',
+    name: 'Panadería',
+    iconKey: 'bread',
+    colorToken: 'amber',
+    isPerishable: false,
+    sortOrder: 10,
+    isSystem: false,
+    productCount: 0,
+    archivedProductCount: 0,
+  },
+  {
+    slug: 'verduras',
+    name: 'Verduras',
+    iconKey: 'produce',
+    colorToken: 'sage',
+    isPerishable: true,
+    sortOrder: 20,
+    isSystem: false,
+    productCount: 0,
+    archivedProductCount: 0,
+  },
+  {
+    slug: 'frutas',
+    name: 'Frutas',
+    iconKey: 'fruit',
+    colorToken: 'coral',
+    isPerishable: true,
+    sortOrder: 30,
+    isSystem: false,
+    productCount: 0,
+    archivedProductCount: 0,
+  },
+  {
+    slug: 'bebidas',
+    name: 'Bebidas',
+    iconKey: 'drink',
+    colorToken: 'cerulean',
+    isPerishable: false,
+    sortOrder: 40,
+    isSystem: false,
+    productCount: 0,
+    archivedProductCount: 0,
+  },
+  {
+    slug: 'energeticas',
+    name: 'Energéticas',
+    iconKey: 'drink',
+    colorToken: 'mint',
+    isPerishable: false,
+    sortOrder: 45,
+    isSystem: false,
+    productCount: 0,
+    archivedProductCount: 0,
+  },
+  {
+    slug: 'confites',
+    name: 'Confites y Snacks',
+    iconKey: 'candy',
+    colorToken: 'berry',
+    isPerishable: false,
+    sortOrder: 50,
+    isSystem: false,
+    productCount: 0,
+    archivedProductCount: 0,
+  },
+  {
+    slug: 'abarrotes',
+    name: 'Abarrotes',
+    iconKey: 'groceries',
+    colorToken: 'slate',
+    isPerishable: false,
+    sortOrder: 60,
+    isSystem: false,
+    productCount: 0,
+    archivedProductCount: 0,
+  },
+  {
+    slug: 'otros',
+    name: 'Otros',
+    iconKey: 'general',
+    colorToken: 'sky',
+    isPerishable: false,
+    sortOrder: 999,
+    isSystem: true,
+    productCount: 0,
+    archivedProductCount: 0,
+  },
+];
+
+let runtimeCategories: readonly StoreCategory[] = DEFAULT_STORE_CATEGORIES;
+let runtimeCategoryMap = new Map<string, StoreCategory>(
+  DEFAULT_STORE_CATEGORIES.map((category) => [category.slug, category])
+);
+
+const FALLBACK_CATEGORY_META: StoreCategory = {
+  slug: 'otros',
+  name: 'Otros',
+  iconKey: 'general',
+  colorToken: 'sky',
+  isPerishable: false,
+  sortOrder: 999,
+  isSystem: true,
+  productCount: 0,
+  archivedProductCount: 0,
+};
 
 /**
- * Synchronizes runtime formatting, thresholds, rounding rules, and presets
+ * Synchronizes runtime formatting, thresholds, rounding rules, presets, and categories
  * with the authoritative configuration returned by GET /api/config.
  */
 export function applyRuntimeFormatConfig(config: StoreConfig): void {
+  if (Array.isArray(config.categories) && config.categories.length > 0) {
+    runtimeCategories = config.categories;
+    runtimeCategoryMap = new Map(
+      config.categories.map((category) => [category.slug, category])
+    );
+  }
   LOW_STOCK_UNIT_THRESHOLD = config.thresholds.lowStockUnit;
   LOW_STOCK_GRAMS_THRESHOLD = config.thresholds.lowStockGrams;
   minChileanCoinClp = config.rounding.minCoinClp;
@@ -141,30 +279,64 @@ export function applyRuntimeFormatConfig(config: StoreConfig): void {
   }
 }
 
-export const CATEGORY_LABELS: Record<ProductCategory, string> = {
-  abarrotes: 'Abarrotes',
-  bebidas: 'Bebidas',
-  confites: 'Confites y Helados',
-  verduras: 'Verduras',
-  frutas: 'Frutas',
-  pan: 'Pan',
-  otros: 'Otros',
-};
-
 export type CategoryFilterOption = ProductCategory | 'all';
 
-export const CATEGORY_FILTER_OPTIONS: ReadonlyArray<{
-  value: CategoryFilterOption;
+export function getCategoryMeta(slug: string): StoreCategory {
+  const matched = runtimeCategoryMap.get(slug);
+  if (matched) {
+    return matched;
+  }
+  return {
+    ...FALLBACK_CATEGORY_META,
+    slug,
+    name: slug ? slug.charAt(0).toUpperCase() + slug.slice(1) : 'Otros',
+  };
+}
+
+export function getCategoryLabel(slug: string): string {
+  return getCategoryMeta(slug).name;
+}
+
+export function getCategoryFilterOptions(
+  categories: readonly StoreCategory[] = runtimeCategories
+): Array<{ value: CategoryFilterOption; label: string }> {
+  return [
+    { value: 'all', label: 'Todos' },
+    ...categories.map((cat) => ({ value: cat.slug, label: cat.name })),
+  ];
+}
+
+export const CATEGORY_ICON_OPTIONS: ReadonlyArray<{
+  key: CategoryIconKey;
   label: string;
 }> = [
-  { value: 'all', label: 'Todos' },
-  { value: 'pan', label: 'Pan' },
-  { value: 'verduras', label: 'Verduras' },
-  { value: 'frutas', label: 'Frutas' },
-  { value: 'bebidas', label: 'Bebidas' },
-  { value: 'confites', label: 'Confites y Helados' },
-  { value: 'abarrotes', label: 'Abarrotes' },
-  { value: 'otros', label: 'Otros' },
+  { key: 'bread', label: 'Pan' },
+  { key: 'produce', label: 'Verdura' },
+  { key: 'fruit', label: 'Fruta' },
+  { key: 'drink', label: 'Bebida' },
+  { key: 'candy', label: 'Dulce' },
+  { key: 'snack', label: 'Snack' },
+  { key: 'groceries', label: 'Abarrote' },
+  { key: 'toy', label: 'Juguete' },
+  { key: 'electronics', label: 'Electrónica' },
+  { key: 'cosmetics', label: 'Cosmética' },
+  { key: 'cleaning', label: 'Aseo' },
+  { key: 'general', label: 'General' },
+];
+
+export const CATEGORY_COLOR_OPTIONS: ReadonlyArray<{
+  token: CategoryColorToken;
+  label: string;
+}> = [
+  { token: 'sky', label: 'Cielo' },
+  { token: 'cerulean', label: 'Azul' },
+  { token: 'mint', label: 'Menta' },
+  { token: 'sage', label: 'Verde' },
+  { token: 'amber', label: 'Ámbar' },
+  { token: 'coral', label: 'Coral' },
+  { token: 'berry', label: 'Rosa' },
+  { token: 'lavender', label: 'Lavanda' },
+  { token: 'slate', label: 'Pizarra' },
 ];
 
 export function compareEsCl(a: string, b: string): number {
@@ -203,6 +375,7 @@ export function buildProductSearchHaystack(product: {
   formatLabel?: string | null;
   supplierName?: string | null;
   barcode?: string | null;
+  packBarcode?: string | null;
 }): string {
   return normalizeSearchText(
     [
@@ -212,6 +385,7 @@ export function buildProductSearchHaystack(product: {
       product.formatLabel ?? '',
       product.supplierName ?? '',
       product.barcode ?? '',
+      product.packBarcode ?? '',
     ].join(' ')
   );
 }
@@ -304,10 +478,10 @@ export function defaultSourceForSupplier(
 }
 
 export const PRICING_MODE_LABELS: Record<PricingMode, string> = {
-  unit: 'Unidad',
+  unit: 'Por unidad',
   weight_g: 'Por peso (kg)',
-  bundle: 'Atado',
-  pan: 'Pan (kg)',
+  bundle: 'Por atado / paquete',
+  pan: 'Por peso (kg)',
 };
 
 export const PRICING_UNIT_SHORT: Record<PricingMode, string> = {
@@ -319,7 +493,38 @@ export const PRICING_UNIT_SHORT: Record<PricingMode, string> = {
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   cash: 'Efectivo',
+  transfer: 'Transferencia',
+  card: 'Tarjeta',
   fiado: 'Fiado',
+  mixed: 'Pago mixto',
+};
+
+export const FIADO_PAYMENT_METHOD_LABELS: Record<FiadoPaymentMethod, string> = {
+  cash: 'Efectivo',
+  transfer: 'Transferencia',
+  card: 'Tarjeta',
+};
+
+export const CASH_MOVEMENT_TYPE_LABELS: Record<CashMovementType, string> = {
+  cash_in: 'Ingreso / Sencillo',
+  withdrawal: 'Retiro de caja',
+  expense: 'Gasto del local',
+};
+
+export const CASH_MOVEMENT_CATEGORY_LABELS: Record<
+  CashMovementCategory,
+  string
+> = {
+  sencillo: 'Sencillo / Fondo',
+  retiro_caja: 'Retiro a caja fuerte',
+  luz_agua_gas: 'Luz, agua o gas',
+  arriendo: 'Arriendo',
+  bolsas_insumos: 'Bolsas e insumos',
+  aseo: 'Aseo e higiene',
+  flete_pasaje: 'Flete o pasaje',
+  mantencion: 'Mantención',
+  personal: 'Personal / turno',
+  otro: 'Otro',
 };
 
 export const FIADO_ENTRY_TYPE_LABELS: Record<FiadoEntryType, string> = {
@@ -412,6 +617,64 @@ export function formatStockAmount(
   return abs === 1
     ? `${sign}1 unid.`
     : `${sign}${integerFormatter.format(abs)} unid.`;
+}
+
+export function hasPackSelling(
+  product: Pick<
+    Product,
+    'pricingMode' | 'defaultPackSize' | 'packSalePriceClp'
+  >
+): boolean {
+  return (
+    !isWeightedMode(product.pricingMode) &&
+    product.defaultPackSize !== null &&
+    product.defaultPackSize >= 2 &&
+    product.packSalePriceClp !== null &&
+    product.packSalePriceClp !== undefined &&
+    product.packSalePriceClp > 0
+  );
+}
+
+function pluralizePackLabel(label: string, count: number): string {
+  const base = label.trim().toLowerCase() || 'caja';
+  if (count === 1) {
+    return base;
+  }
+  if (base.endsWith('s')) {
+    return base;
+  }
+  if (base.endsWith('z')) {
+    return `${base.slice(0, -1)}ces`;
+  }
+  if (/[aeiouáéíóú]$/.test(base) || base === 'display' || base === 'pack') {
+    return `${base}s`;
+  }
+  return `${base}es`;
+}
+
+export function formatStockWithPacks(
+  stockAmount: number,
+  mode: PricingMode,
+  defaultPackSize?: number | null,
+  packLabel?: string | null
+): string {
+  const base = formatStockAmount(stockAmount, mode);
+  if (
+    isWeightedMode(mode) ||
+    !defaultPackSize ||
+    defaultPackSize < 2 ||
+    stockAmount < defaultPackSize
+  ) {
+    return base;
+  }
+  const packs = Math.floor(stockAmount / defaultPackSize);
+  const loose = stockAmount % defaultPackSize;
+  const label = pluralizePackLabel(packLabel ?? 'Caja', packs);
+  if (loose === 0) {
+    return `${base} (${integerFormatter.format(packs)} ${label})`;
+  }
+  const looseWord = loose === 1 ? 'suelta' : 'sueltas';
+  return `${base} (${integerFormatter.format(packs)} ${label} + ${integerFormatter.format(loose)} ${looseWord})`;
 }
 
 export function formatSignedStockDelta(
@@ -687,6 +950,47 @@ export function formatBusinessDate(yyyyMmDd: string): string {
   return `${match[3]}-${match[2]}-${match[1]}`;
 }
 
+export interface PriceFreshnessInfo {
+  label: string;
+  isToday: boolean;
+  isStale: boolean;
+}
+
+/**
+ * Computes a human-readable es-CL freshness badge comparing a product's updatedAt timestamp
+ * against today's store business date (in activeTimeZone).
+ */
+export function formatPriceFreshness(updatedAtIso: string): PriceFreshnessInfo {
+  const parsed = new Date(updatedAtIso);
+  if (Number.isNaN(parsed.getTime())) {
+    return { label: '', isToday: false, isStale: false };
+  }
+  const formatter = new Intl.DateTimeFormat('en-CA', {
+    timeZone: activeTimeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  const todayStr = formatter.format(new Date());
+  const updatedStr = formatter.format(parsed);
+  const [ty, tm, td] = todayStr.split('-').map(Number);
+  const [uy, um, ud] = updatedStr.split('-').map(Number);
+  const diffDays = Math.round(
+    (Date.UTC(ty, tm - 1, td) - Date.UTC(uy, um - 1, ud)) / 86_400_000
+  );
+  if (diffDays <= 0) {
+    return { label: 'Hoy', isToday: true, isStale: false };
+  }
+  if (diffDays === 1) {
+    return { label: 'Ayer', isToday: false, isStale: false };
+  }
+  return {
+    label: `Hace ${diffDays} días`,
+    isToday: false,
+    isStale: diffDays >= 7,
+  };
+}
+
 export function formatPercent(pct: number | null): string {
   if (pct === null || !Number.isFinite(pct)) {
     return '—';
@@ -717,4 +1021,146 @@ export function formatBytes(bytes: number): string {
     return `${decimalOneFormatter.format(bytes / KB)} KB`;
   }
   return `${integerFormatter.format(bytes)} B`;
+}
+
+export type ChileanRoundingStep = 1 | 10 | 50 | 100;
+
+/**
+ * Rounds a CLP price to clean Chilean increments.
+ * Without an explicit step, rounds up to $50 when >= $1.000, or $10 below $1.000.
+ */
+export function roundChileanPrice(
+  rawClp: number,
+  step?: ChileanRoundingStep
+): number {
+  if (!Number.isFinite(rawClp) || rawClp <= 0) {
+    return 0;
+  }
+  const effectiveStep = step ?? (rawClp >= 1000 ? 50 : 10);
+  if (effectiveStep === 1) {
+    return Math.max(1, Math.round(rawClp));
+  }
+  return Math.max(effectiveStep, Math.ceil(rawClp / effectiveStep) * effectiveStep);
+}
+
+/**
+ * Distributes an integer shipping cost proportionally across line totals
+ * using largest-remainder allocation so the sum matches exactly.
+ */
+export function allocateShippingAcrossLinesClp(
+  lineTotals: ReadonlyArray<number>,
+  shippingCostClp: number
+): number[] {
+  const count = lineTotals.length;
+  if (!Number.isInteger(shippingCostClp) || shippingCostClp <= 0 || count === 0) {
+    return new Array(count).fill(0);
+  }
+  const weights = lineTotals.map((v) => Math.max(0, v));
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  const safeWeights = totalWeight > 0 ? weights : new Array(count).fill(1);
+  const weightSum = safeWeights.reduce((sum, w) => sum + w, 0);
+
+  const allocations = new Array(count).fill(0);
+  const remainders: Array<{ index: number; remainder: number; weight: number }> = [];
+  let assigned = 0;
+
+  for (let i = 0; i < count; i += 1) {
+    const exact = (shippingCostClp * safeWeights[i]) / weightSum;
+    const base = Math.floor(exact);
+    allocations[i] = base;
+    assigned += base;
+    remainders.push({ index: i, remainder: exact - base, weight: safeWeights[i] });
+  }
+
+  let left = shippingCostClp - assigned;
+  remainders.sort((a, b) => {
+    if (b.remainder !== a.remainder) {
+      return b.remainder - a.remainder;
+    }
+    if (b.weight !== a.weight) {
+      return b.weight - a.weight;
+    }
+    return a.index - b.index;
+  });
+
+  for (let i = 0; i < remainders.length && left > 0; i += 1) {
+    allocations[remainders[i].index] += 1;
+    left -= 1;
+  }
+
+  return allocations;
+}
+
+export const FIADO_CLIENT_TYPE_LABELS: Record<FiadoClientType, string> = {
+  vecino: 'Vecino',
+  familia: 'Familia',
+  adulto_mayor: 'Adulto mayor',
+  trabajador: 'Trabajador / Obra',
+  negocio: 'Negocio / Pyme',
+};
+
+export const FIADO_CLIENT_TYPE_OPTIONS: ReadonlyArray<{
+  value: FiadoClientType;
+  label: string;
+}> = [
+  { value: 'vecino', label: 'Vecino' },
+  { value: 'familia', label: 'Familia' },
+  { value: 'adulto_mayor', label: 'Adulto mayor' },
+  { value: 'trabajador', label: 'Trabajador / Obra' },
+  { value: 'negocio', label: 'Negocio / Pyme' },
+];
+
+export const SUPPLIER_BONUS_PRESETS = [
+  { label: '6+1', paid: 6, bonus: 1 },
+  { label: '10+1', paid: 10, bonus: 1 },
+  { label: '10+2', paid: 10, bonus: 2 },
+  { label: '12+1', paid: 12, bonus: 1 },
+  { label: '12+2', paid: 12, bonus: 2 },
+] as const;
+
+export function resolveProductUnitPriceClp(
+  product: Pick<
+    Product,
+    'pricingMode' | 'salePriceClp' | 'wholesaleMinQty' | 'wholesalePriceClp'
+  >,
+  quantity: number
+): {
+  unitPriceClp: number;
+  wholesaleApplied: boolean;
+  savingsPerUnitClp: number;
+  totalSavingsClp: number;
+  unitsToNextTier: number | null;
+} {
+  const regular = product.salePriceClp;
+  if (
+    isWeightedMode(product.pricingMode) ||
+    !product.wholesaleMinQty ||
+    !product.wholesalePriceClp ||
+    product.wholesalePriceClp >= regular
+  ) {
+    return {
+      unitPriceClp: regular,
+      wholesaleApplied: false,
+      savingsPerUnitClp: 0,
+      totalSavingsClp: 0,
+      unitsToNextTier: null,
+    };
+  }
+  if (quantity >= product.wholesaleMinQty) {
+    const savingsPerUnitClp = regular - product.wholesalePriceClp;
+    return {
+      unitPriceClp: product.wholesalePriceClp,
+      wholesaleApplied: true,
+      savingsPerUnitClp,
+      totalSavingsClp: savingsPerUnitClp * quantity,
+      unitsToNextTier: null,
+    };
+  }
+  return {
+    unitPriceClp: regular,
+    wholesaleApplied: false,
+    savingsPerUnitClp: 0,
+    totalSavingsClp: 0,
+    unitsToNextTier: product.wholesaleMinQty - quantity,
+  };
 }

@@ -22,6 +22,7 @@ export interface ToastInput {
   title: string;
   detail?: string;
   durationMs?: number;
+  replaceKey?: string;
 }
 
 interface ToastItem {
@@ -30,11 +31,12 @@ interface ToastItem {
   title: string;
   detail?: string;
   durationMs: number;
+  replaceKey?: string;
 }
 
 interface ToastContextValue {
   showToast: (input: ToastInput) => void;
-  toastSuccess: (title: string, detail?: string) => void;
+  toastSuccess: (title: string, detail?: string, replaceKey?: string) => void;
   toastInfo: (title: string, detail?: string) => void;
   toastWarning: (title: string, detail?: string) => void;
   toastError: (title: string, detail?: string) => void;
@@ -83,14 +85,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 
   const showToast = useCallback(
-    ({ tone = 'success', title, detail, durationMs }: ToastInput) => {
+    ({ tone = 'success', title, detail, durationMs, replaceKey }: ToastInput) => {
       const id = nextIdRef.current++;
       const resolvedDuration = durationMs ?? DEFAULT_DURATION_MS;
 
       setToasts((prev) => {
+        const filtered = replaceKey
+          ? prev.filter((item) => item.replaceKey !== replaceKey)
+          : prev;
         const next = [
-          ...prev,
-          { id, tone, title, detail, durationMs: resolvedDuration },
+          ...filtered,
+          { id, tone, title, detail, durationMs: resolvedDuration, replaceKey },
         ];
         return next.length > MAX_VISIBLE_TOASTS
           ? next.slice(-MAX_VISIBLE_TOASTS)
@@ -114,8 +119,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, [toasts]);
 
   const toastSuccess = useCallback(
-    (title: string, detail?: string) => {
-      showToast({ tone: 'success', title, detail });
+    (title: string, detail?: string, replaceKey?: string) => {
+      showToast({ tone: 'success', title, detail, replaceKey });
     },
     [showToast]
   );

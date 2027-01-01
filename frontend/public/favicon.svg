@@ -1,15 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="16" fill="#B83B2A" />
-  <rect x="4" y="4" width="56" height="56" rx="12" stroke="#FAF4EB" stroke-opacity="0.18" stroke-width="1.5" />
-  <!-- Awning top -->
-  <path d="M13 24L17 14H47L51 24H13Z" fill="#FAF4EB" />
-  <path d="M13 24C13 27.3 15.7 30 19 30C22.3 30 25 27.3 25 24H13Z" fill="#F2D7B6" />
-  <path d="M25 24C25 27.3 27.7 30 31 30C34.3 30 37 27.3 37 24H25Z" fill="#FAF4EB" />
-  <path d="M37 24C37 27.3 39.7 30 43 30C46.3 30 49 27.3 49 24H37Z" fill="#F2D7B6" />
-  <!-- Storefront body -->
-  <path d="M17 31H47V48C47 49.6569 45.6569 51 44 51H20C18.3431 51 17 49.6569 17 48V31Z" fill="#FAF4EB" />
-  <!-- Door & warm counter window -->
-  <rect x="22" y="37" width="9" height="14" rx="2" fill="#B83B2A" />
-  <rect x="34" y="36" width="9" height="8" rx="2" fill="#D9822B" />
-  <circle cx="28.5" cy="44" r="1.1" fill="#FAF4EB" />
+  <rect width="64" height="64" rx="16" fill="#1A63A8" />
+  <rect x="4" y="4" width="56" height="56" rx="12" stroke="#E4F2FE" stroke-opacity="0.32" stroke-width="1.5" />
+  <path d="M13 24L17 14H47L51 24H13Z" fill="#FFFFFF" />
+  <path d="M13 24C13 27.3 15.7 30 19 30C22.3 30 25 27.3 25 24H13Z" fill="#BBDDF8" />
+  <path d="M25 24C25 27.3 27.7 30 31 30C34.3 30 37 27.3 37 24H25Z" fill="#FFFFFF" />
+  <path d="M37 24C37 27.3 39.7 30 43 30C46.3 30 49 27.3 49 24H37Z" fill="#BBDDF8" />
+  <path d="M17 31H47V48C47 49.6569 45.6569 51 44 51H20C18.3431 51 17 49.6569 17 48V31Z" fill="#FFFFFF" />
+  <rect x="22" y="37" width="9" height="14" rx="2" fill="#1A63A8" />
+  <rect x="34" y="36" width="9" height="8" rx="2" fill="#E8AE47" />
+  <circle cx="28.5" cy="44" r="1.1" fill="#FFFFFF" />
 </svg>

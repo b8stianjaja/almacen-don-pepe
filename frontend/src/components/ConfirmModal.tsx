@@ -1,4 +1,5 @@
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
+import { animateModalEntrance } from '../utils/motion';
 import { useModalDialog } from '../utils/useModalDialog';
 import { AlertTriangleIcon, ShieldCheckIcon } from './Icons';
 
@@ -26,12 +27,18 @@ export function ConfirmModal({
   onCancel,
 }: ConfirmModalProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-  const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  // For destructive or warning actions, default focus goes to "Cancelar" so pressing Enter
-  // accidentally never commits an irreversible action.
-  const initialFocusRef = tone === 'primary' ? confirmBtnRef : cancelBtnRef;
+  useEffect(() => {
+    if (open) {
+      animateModalEntrance(backdropRef.current, dialogRef.current);
+    }
+  }, [open]);
+
+  // Default initial focus to "Cancelar" on confirmation modals so an accidental Enter
+  // or stray barcode scanner newline never commits an action unintentionally.
+  const initialFocusRef = cancelBtnRef;
 
   useModalDialog({
     open,
@@ -47,6 +54,7 @@ export function ConfirmModal({
 
   return (
     <div
+      ref={backdropRef}
       className="modal-backdrop"
       role="presentation"
       onClick={() => {
@@ -92,7 +100,6 @@ export function ConfirmModal({
             {cancelLabel}
           </button>
           <button
-            ref={confirmBtnRef}
             type="button"
             className={`btn btn--${tone}`}
             onClick={onConfirm}

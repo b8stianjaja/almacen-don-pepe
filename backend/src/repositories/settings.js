@@ -20,16 +20,32 @@ import {
   MIN_CHILEAN_COIN_CLP,
   PIN_LENGTH,
 } from '../utils/validation.js';
+import { getBreadPricingSettings } from './breadPricing.js';
+import { listCategories } from './categories.js';
 import { assertActiveOperator } from './operators.js';
+import {
+  deleteStoreLogoFileBestEffort,
+  saveStoreLogoFile,
+  STORE_LOGO_FILENAME_PATTERN,
+} from './productImages.js';
+import { listReturnableTypes } from './returnables.js';
+import { listSuppliers } from './suppliers.js';
 
 const SETTING_KEYS = Object.freeze({
   STORE_NAME: 'store_name',
   STORE_SUBTITLE: 'store_subtitle',
+  STORE_LOGO_FILENAME: 'store_logo_filename',
+  STORE_LOGO_SIZE: 'store_logo_size',
+  STORE_LOGO_SHOW_TITLE: 'store_logo_show_title',
   LOW_STOCK_UNIT: 'low_stock_unit',
   LOW_STOCK_GRAMS: 'low_stock_grams',
   FIADO_PAYMENT_PRESETS: 'fiado_payment_presets',
   FIADO_SUMMARY_TEMPLATE: 'fiado_summary_template',
 });
+
+const VALID_LOGO_SIZES = new Set(['compact', 'normal', 'large']);
+const DEFAULT_BUILTIN_LOGO_URL = '/store-logo.png';
+const LOGO_DISABLED_SENTINEL = '__none__';
 
 const DEFAULT_FIADO_SUMMARY_TEMPLATE =
   'Hola {nombre}, le saludamos de {almacen}. {saldo}';
@@ -45,39 +61,55 @@ const DEFAULT_UI_PRESETS = Object.freeze({
     'Coca-Cola',
     'CCU',
     'Fruna',
+    'Evercrisp',
+    'Soprole',
+    'Colún',
     'Feria',
     'Panadería',
     'Mayorista',
   ],
   productGroupPresets: [
+    'Bebida',
+    'Energética',
+    'Agua mineral',
+    'Jugo',
+    'Galletas',
+    'Chocolate',
+    'Alfajor',
+    'Dulces',
+    'Helado',
+    'Snack',
+    'Papas fritas',
     'Mayonesa',
     'Ketchup',
-    'Mostaza',
-    'Salsa de tomate',
-    'Bebida',
-    'Jugo',
     'Fideos',
     'Arroz',
     'Aceite',
     'Leche',
-    'Galletas',
-    'Helado',
+    'Yogurt',
+    'Aseo',
   ],
   formatPresets: [
-    '200 g',
-    '250 g',
-    '400 g',
-    '500 g',
-    '800 g',
-    '1 kg',
+    '220 ml',
+    '250 ml',
     '350 ml',
+    '355 ml',
+    '473 ml',
     '500 ml',
+    '591 ml',
     '1 L',
     '1,5 L',
     '2 L',
     '2,5 L',
+    '3 L',
+    'Ret. 2 L',
+    '200 g',
+    '250 g',
+    '400 g',
+    '500 g',
+    '1 kg',
   ],
-  packSizePresets: [6, 12, 24, 36],
+  packSizePresets: [6, 8, 9, 12, 18, 20, 24, 30, 36, 50],
   stockAdjustmentReasons: [
     'Conteo físico',
     'Diferencia de balanza',
@@ -186,6 +218,28 @@ export function getStoreConfig(db) {
   const storeName = map.get(SETTING_KEYS.STORE_NAME) || config.storeName;
   const storeSubtitle =
     map.get(SETTING_KEYS.STORE_SUBTITLE) || config.storeSubtitle;
+  const rawLogoFilename = map.get(SETTING_KEYS.STORE_LOGO_FILENAME) ?? '';
+  let logoUrl;
+  let usingBuiltinLogo = false;
+  if (rawLogoFilename === LOGO_DISABLED_SENTINEL) {
+    logoUrl = null;
+  } else if (STORE_LOGO_FILENAME_PATTERN.test(rawLogoFilename)) {
+    logoUrl = `/api/store-logo/${encodeURIComponent(rawLogoFilename)}`;
+  } else {
+    logoUrl = DEFAULT_BUILTIN_LOGO_URL;
+    usingBuiltinLogo = true;
+  }
+  const rawLogoSize = map.get(SETTING_KEYS.STORE_LOGO_SIZE) ?? '';
+  const logoSize = VALID_LOGO_SIZES.has(rawLogoSize)
+    ? rawLogoSize
+    : usingBuiltinLogo
+      ? 'large'
+      : 'normal';
+  const rawShowTitle = map.get(SETTING_KEYS.STORE_LOGO_SHOW_TITLE);
+  const logoShowTitle =
+    rawShowTitle !== undefined
+      ? rawShowTitle !== 'false'
+      : !usingBuiltinLogo;
   const lowStockUnit = parseStoredPositiveInt(
     map.get(SETTING_KEYS.LOW_STOCK_UNIT),
     config.defaultLowStockUnit
@@ -204,6 +258,12 @@ export function getStoreConfig(db) {
     MAX_FIADO_SUMMARY_TEMPLATE_LENGTH
   );
 
+  const suppliers = listSuppliers(db, { includeInactive: false });
+  const supplierPresets =
+    suppliers.length > 0
+      ? suppliers.map((s) => s.name)
+      : DEFAULT_UI_PRESETS.supplierPresets;
+
   return {
     store: {
       name: storeName,
@@ -211,6 +271,9 @@ export function getStoreConfig(db) {
       locale: config.storeLocale,
       timeZone: config.storeTimeZone,
       currencyCode: config.currencyCode,
+      logoUrl,
+      logoSize,
+      logoShowTitle,
     },
     thresholds: {
       lowStockUnit,
@@ -240,11 +303,16 @@ export function getStoreConfig(db) {
     },
     presets: {
       ...DEFAULT_UI_PRESETS,
+      supplierPresets,
       paymentPresets,
     },
     fiado: {
       summaryTemplate: fiadoSummaryTemplate,
     },
+    categories: listCategories(db),
+    breadPricing: getBreadPricingSettings(db),
+    returnableTypes: listReturnableTypes(db),
+    suppliers,
     updatedAt: latestUpdatedAt,
     updatedByOperatorName: latestOperatorName,
   };
@@ -270,6 +338,8 @@ export function updateStoreSettings(
     operatorId,
     storeName,
     storeSubtitle,
+    logoSize,
+    logoShowTitle,
     lowStockUnit,
     lowStockGrams,
     fiadoPaymentPresets,
@@ -296,6 +366,15 @@ export function updateStoreSettings(
     }
     if (storeSubtitle !== undefined) {
       updates.push([SETTING_KEYS.STORE_SUBTITLE, storeSubtitle]);
+    }
+    if (logoSize !== undefined) {
+      updates.push([SETTING_KEYS.STORE_LOGO_SIZE, logoSize]);
+    }
+    if (logoShowTitle !== undefined) {
+      updates.push([
+        SETTING_KEYS.STORE_LOGO_SHOW_TITLE,
+        logoShowTitle ? 'true' : 'false',
+      ]);
     }
     if (lowStockUnit !== undefined) {
       updates.push([SETTING_KEYS.LOW_STOCK_UNIT, String(lowStockUnit)]);
@@ -326,4 +405,105 @@ export function updateStoreSettings(
 
     return getStoreConfig(db);
   });
+}
+
+/**
+ * Validates and saves the store logo inside BEGIN IMMEDIATE with operator audit trail.
+ * Cleans up the previous logo file only after SQLite COMMIT succeeds.
+ */
+export function saveStoreLogo(db, { operatorId, imageDataUrl, imagesDir }) {
+  const now = new Date().toISOString();
+  let previousFilename = null;
+  let savedFilename = null;
+  let wroteNewFile = false;
+  let updatedConfig;
+
+  try {
+    updatedConfig = withImmediateTransaction(db, () => {
+      const operator = assertActiveOperator(db, operatorId);
+      const existingRow = db
+        .prepare('SELECT value FROM store_settings WHERE key = ?')
+        .get(SETTING_KEYS.STORE_LOGO_FILENAME);
+      previousFilename =
+        typeof existingRow?.value === 'string' &&
+        STORE_LOGO_FILENAME_PATTERN.test(existingRow.value)
+          ? existingRow.value
+          : null;
+
+      const saved = saveStoreLogoFile({ imageDataUrl, imagesDir });
+      savedFilename = saved.filename;
+      wroteNewFile = saved.wroteNewFile;
+
+      db.prepare(
+        `
+        INSERT INTO store_settings (key, value, updated_by_operator_id, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+          value = excluded.value,
+          updated_by_operator_id = excluded.updated_by_operator_id,
+          updated_at = excluded.updated_at
+        `
+      ).run(SETTING_KEYS.STORE_LOGO_FILENAME, saved.filename, operator.id, now);
+
+      console.log(
+        `[settings] Saved store logo "${saved.filename}" (${saved.sizeBytes} bytes) by operator #${operator.id} at ${now}`
+      );
+
+      return getStoreConfig(db);
+    });
+  } catch (error) {
+    if (wroteNewFile && savedFilename && previousFilename !== savedFilename) {
+      deleteStoreLogoFileBestEffort(imagesDir, savedFilename);
+    }
+    throw error;
+  }
+
+  if (previousFilename && previousFilename !== savedFilename) {
+    deleteStoreLogoFileBestEffort(imagesDir, previousFilename);
+  }
+
+  return updatedConfig;
+}
+
+/**
+ * Removes the store logo reference inside BEGIN IMMEDIATE and deletes the file from disk.
+ */
+export function removeStoreLogo(db, { operatorId, imagesDir }) {
+  const now = new Date().toISOString();
+  let previousFilename = null;
+
+  const updatedConfig = withImmediateTransaction(db, () => {
+    const operator = assertActiveOperator(db, operatorId);
+    const existingRow = db
+      .prepare('SELECT value FROM store_settings WHERE key = ?')
+      .get(SETTING_KEYS.STORE_LOGO_FILENAME);
+    previousFilename =
+      typeof existingRow?.value === 'string' &&
+      STORE_LOGO_FILENAME_PATTERN.test(existingRow.value)
+        ? existingRow.value
+        : null;
+
+    db.prepare(
+      `
+      INSERT INTO store_settings (key, value, updated_by_operator_id, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        updated_by_operator_id = excluded.updated_by_operator_id,
+        updated_at = excluded.updated_at
+      `
+    ).run(SETTING_KEYS.STORE_LOGO_FILENAME, LOGO_DISABLED_SENTINEL, operator.id, now);
+
+    console.log(
+      `[settings] Removed store logo${previousFilename ? ` "${previousFilename}"` : ''} by operator #${operator.id} at ${now}`
+    );
+
+    return getStoreConfig(db);
+  });
+
+  if (previousFilename) {
+    deleteStoreLogoFileBestEffort(imagesDir, previousFilename);
+  }
+
+  return updatedConfig;
 }

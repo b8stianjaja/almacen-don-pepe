@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fetchStoreAnalytics } from '../api/reports';
 import type { AnalyticsDays, StoreAnalyticsResponse } from '../types/domain';
 import {
-  CATEGORY_LABELS,
   formatBusinessDate,
   formatChileShortDateTime,
   formatClp,
@@ -13,16 +12,24 @@ import {
   formatSignedPercent,
   formatStockAmount,
   formatWeightSmart,
+  getCategoryLabel,
   PURCHASE_SOURCE_LABELS,
 } from '../utils/format';
+import {
+  PeakHoursChart,
+  RevenueTimelineChart,
+  WeekdayPatternChart,
+} from './AnalyticsCharts';
 import { EmptyState } from './EmptyState';
 import { ArrowRightIcon, BoxIcon, ChartBarIcon, ReceiptIcon } from './Icons';
+import { useSlidingIndicator } from '../utils/motion';
 
 interface AnalyticsPanelProps {
   onPrepareRestockOrder?: (
     supplierName: string | null,
     productIds: number[]
   ) => void;
+  onAdjustProductPrice?: (productName: string) => void;
 }
 
 const HORIZON_OPTIONS: ReadonlyArray<{
@@ -45,6 +52,7 @@ function getPeriodShortLabel(days: AnalyticsDays): string {
 
 export function AnalyticsPanel({
   onPrepareRestockOrder,
+  onAdjustProductPrice,
 }: AnalyticsPanelProps) {
   const [days, setDays] = useState<AnalyticsDays>(30);
   const [data, setData] = useState<StoreAnalyticsResponse | null>(null);
@@ -53,9 +61,20 @@ export function AnalyticsPanel({
   const [showAllHours, setShowAllHours] = useState(false);
   const [attributeView, setAttributeView] = useState<'group' | 'brand'>('group');
   const [demandTab, setDemandTab] = useState<'feria' | 'general'>('feria');
+  const [detailSection, setDetailSection] = useState<
+    'overview' | 'trends' | 'categories' | 'buying' | 'margins'
+  >('overview');
 
   const controllerRef = useRef<AbortController | null>(null);
+  const detailTabsRef = useRef<HTMLDivElement | null>(null);
   const loadSeqRef = useRef(0);
+
+  useSlidingIndicator(
+    detailTabsRef,
+    '.subtab-btn--active',
+    [detailSection, data !== null],
+    { axis: 'x' }
+  );
 
   const loadAnalytics = useCallback(async (selectedDays: AnalyticsDays) => {
     controllerRef.current?.abort();
@@ -154,11 +173,11 @@ export function AnalyticsPanel({
       <div className="sheet-band sheet-band--compact">
         <div className="sheet-section-header sheet-section-header--tight">
           <div>
-            <h3 className="panel-heading">Analítica del almacén</h3>
+            <h3 className="panel-heading">Resumen del negocio</h3>
             <p className="panel-subtitle">
               {data
-                ? `Período de ventas y merma: ${formatBusinessDate(data.startDate)} al ${formatBusinessDate(data.endDate)} (${activePeriodLabel} · Chile).`
-                : 'Evolución anual, guía de compra semanal (feria y proveedores), alertas de margen y salud del almacén.'}
+                ? `Desde ${formatBusinessDate(data.startDate)} al ${formatBusinessDate(data.endDate)} (${activePeriodLabel}).`
+                : 'Vea cómo van sus ventas, ganancias y productos por reponer.'}
             </p>
           </div>
 
@@ -182,14 +201,6 @@ export function AnalyticsPanel({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              className="btn btn--secondary btn--sm"
-              onClick={() => void loadAnalytics(days)}
-              disabled={isLoading}
-            >
-              {isLoading ? 'Calculando…' : 'Actualizar'}
-            </button>
           </div>
         </div>
 
@@ -206,9 +217,9 @@ export function AnalyticsPanel({
 
       {data && (
         <>
-          {/* 0. Executive Summary Strip (6-Cell Unified Hairline Grid) */}
+          {/* 0. Executive Summary Strip (4-Cell Spacious High-Contrast Grid) */}
           <div
-            className="metric-strip metric-strip--6"
+            className="metric-strip metric-strip--4"
             aria-label="Resumen ejecutivo del período"
           >
             <div className="metric-cell metric-cell--brand">
@@ -273,6 +284,15 @@ export function AnalyticsPanel({
                       }}
                     />
                   </div>
+                  {((data.paymentSummary.transferRevenueClp ?? 0) > 0 ||
+                    (data.paymentSummary.cardRevenueClp ?? 0) > 0) && (
+                    <div className="reports-kpi-meta tabular-nums">
+                      Transf.:{' '}
+                      {formatClp(data.paymentSummary.transferRevenueClp ?? 0)} ·
+                      Tarjeta:{' '}
+                      {formatClp(data.paymentSummary.cardRevenueClp ?? 0)}
+                    </div>
+                  )}
                 </>
               ) : (
                 <>
@@ -282,24 +302,6 @@ export function AnalyticsPanel({
                   </span>
                 </>
               )}
-            </div>
-
-            <div className="metric-cell">
-              <span className="kpi-label">Ticket promedio</span>
-              <strong className="kpi-value">
-                {data.paymentSummary.checkoutCount > 0
-                  ? formatClp(data.paymentSummary.averageTicketClp)
-                  : '—'}
-              </strong>
-              <span className="reports-kpi-meta tabular-nums">
-                {data.paymentSummary.checkoutCount > 0
-                  ? `Promedio en ${data.paymentSummary.checkoutCount} ${
-                      data.paymentSummary.checkoutCount === 1
-                        ? 'cuenta cobrada'
-                        : 'cuentas cobradas'
-                    }`
-                  : 'Sin cuentas en el período'}
-              </span>
             </div>
 
             <div
@@ -342,6 +344,9 @@ export function AnalyticsPanel({
                         : ''
                     }`
                   : 'Sin ventas en el período'}
+                {(data.operatingExpensesClp ?? 0) > 0
+                  ? ` · Gastos: ${formatClp(data.operatingExpensesClp ?? 0)} · Neta: ${formatClp(data.netProfitClp ?? data.marginTotals.trueMarginClp)}`
+                  : ''}
               </span>
             </div>
 
@@ -377,24 +382,6 @@ export function AnalyticsPanel({
                   : ''}
               </span>
             </div>
-
-            <div className="metric-cell">
-              <span className="kpi-label">Día y hora punta</span>
-              <strong className="kpi-value">
-                {data.busiestWeekday
-                  ? data.busiestWeekday.label
-                  : data.busiestHour
-                    ? `${data.busiestHour.label} hrs`
-                    : 'Sin datos'}
-              </strong>
-              <span className="reports-kpi-meta tabular-nums">
-                {data.busiestHour
-                  ? `Hora peak: ${data.busiestHour.label} hrs (${data.busiestHour.salesCount} ${
-                      data.busiestHour.salesCount === 1 ? 'venta' : 'ventas'
-                    })`
-                  : 'Sin ventas en el período'}
-              </span>
-            </div>
           </div>
 
           {/* 0B. Actionable Executive Insights */}
@@ -425,8 +412,91 @@ export function AnalyticsPanel({
             </div>
           )}
 
+          {/* Clean section switcher keeps the default view calm and spacious */}
+          <div className="sheet-band sheet-band--compact">
+            <div
+              ref={detailTabsRef}
+              className="inventory-subtabs analytics-detail-tabs"
+              role="tablist"
+              aria-label="Secciones del resumen del negocio"
+            >
+              <span className="sliding-indicator" aria-hidden="true" />
+              {(
+                [
+                  ['overview', 'Resumen visual'],
+                  ['trends', 'Evolución y horarios'],
+                  ['categories', 'Categorías y marcas'],
+                  ['buying', 'Guía de compras'],
+                  ['margins', 'Precios y mermas'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={detailSection === key}
+                  className={`subtab-btn ${
+                    detailSection === key ? 'subtab-btn--active' : ''
+                  }`}
+                  onClick={() => setDetailSection(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 0B-VISUAL. GSAP-Animated Executive SVG Charts (Manager's Surprise Overview) */}
+          {detailSection === 'overview' && (
+            <div className="sheet-band">
+              <div className="analytics-charts-grid">
+                {data.timeline && data.timeline.buckets.length > 0 && (
+                  <RevenueTimelineChart
+                    title={`Ingresos (${activePeriodLabel})`}
+                    subtitle={`Vista por ${
+                      data.timeline.granularity === 'month'
+                        ? 'mes'
+                        : data.timeline.granularity === 'week'
+                          ? 'semana'
+                          : 'día'
+                    }`}
+                    data={data.timeline.buckets.map((b) => ({
+                      label: b.label,
+                      fullLabel: b.label,
+                      revenueClp: b.revenueClp,
+                      salesCount: b.salesCount,
+                    }))}
+                  />
+                )}
+
+                {data.peakHours && data.peakHours.length > 0 && (
+                  <PeakHoursChart
+                    data={data.peakHours
+                      .filter((h) => h.hour >= 7 && h.hour <= 22)
+                      .map((h) => ({
+                        hourLabel: h.label,
+                        salesCount: h.salesCount,
+                        revenueClp: h.totalClp,
+                      }))}
+                  />
+                )}
+
+                {data.weekdayPattern && data.weekdayPattern.length > 0 && (
+                  <WeekdayPatternChart
+                    data={data.weekdayPattern.map((w) => ({
+                      label: w.label,
+                      avgRevenueClp: w.avgRevenueClp,
+                      totalRevenueClp: w.totalRevenueClp,
+                      salesCount: w.avgSalesCount,
+                    }))}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
           {/* 0C. Sales & Margin Timeline + Day-of-Week Rhythm */}
-          {(data.timeline || data.weekdayPattern) && (
+          {detailSection === 'trends' && (data.timeline || data.weekdayPattern) && (
             <div className="sheet-band">
               <div className="analytics-two-col">
                 {data.timeline && (
@@ -576,7 +646,7 @@ export function AnalyticsPanel({
           )}
 
           {/* 0D. Weekly Purchase & Demand Guide (Feria 1-2x/week + All Store Products) */}
-          {data.weeklyDemandGuide && (() => {
+          {detailSection === 'buying' && data.weeklyDemandGuide && (() => {
             const feriaList = data.weeklyDemandGuide.feria;
             const generalList = data.weeklyDemandGuide.general;
             const activeDemandTab: 'feria' | 'general' =
@@ -707,7 +777,7 @@ export function AnalyticsPanel({
                                   )}
                                 </div>
                                 <div className="table-subtext">
-                                  {CATEGORY_LABELS[item.category]}
+                                  {getCategoryLabel(item.category)}
                                   {item.defaultPackSize !== null
                                     ? ` · Pack ×${item.defaultPackSize}`
                                     : ''}
@@ -804,7 +874,7 @@ export function AnalyticsPanel({
           })()}
 
           {/* 0E. Margin Alerts & Top Merma Culprits */}
-          {(data.marginAlerts || data.mermaCulprits) && (
+          {detailSection === 'margins' && (data.marginAlerts || data.mermaCulprits) && (
             <div className="sheet-band">
               <div className="sheet-section-header">
                 <div>
@@ -852,6 +922,9 @@ export function AnalyticsPanel({
                             <th className="col-num">Venta actual</th>
                             <th className="col-num">Margen</th>
                             <th className="col-num">Sugerido (25%)</th>
+                            {onAdjustProductPrice && (
+                              <th className="col-actions">Acción</th>
+                            )}
                           </tr>
                         </thead>
                         <tbody>
@@ -884,7 +957,7 @@ export function AnalyticsPanel({
                                     </span>
                                   </div>
                                   <div className="table-subtext">
-                                    {CATEGORY_LABELS[alert.category]}
+                                    {getCategoryLabel(alert.category)}
                                     {alert.supplierName
                                       ? ` · ${alert.supplierName}`
                                       : ''}
@@ -924,6 +997,19 @@ export function AnalyticsPanel({
                                   )}
                                 </span>
                               </td>
+                              {onAdjustProductPrice && (
+                                <td className="col-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn--secondary btn--sm"
+                                    onClick={() =>
+                                      onAdjustProductPrice(alert.productName)
+                                    }
+                                  >
+                                    Ajustar precio
+                                  </button>
+                                </td>
+                              )}
                             </tr>
                           ))}
                         </tbody>
@@ -972,7 +1058,7 @@ export function AnalyticsPanel({
                                   )}
                                 </div>
                                 <div className="table-subtext">
-                                  {CATEGORY_LABELS[item.category]}
+                                  {getCategoryLabel(item.category)}
                                   {item.supplierName
                                     ? ` · ${item.supplierName}`
                                     : ''}
@@ -1021,6 +1107,7 @@ export function AnalyticsPanel({
           )}
 
           {/* 1. True Margin by Category */}
+          {detailSection === 'categories' && (
           <div className="sheet-band">
             <div className="sheet-section-header">
               <div>
@@ -1135,7 +1222,8 @@ export function AnalyticsPanel({
                               <div className="cell-product-name">
                                 <div className="cell-badges">
                                   <strong>
-                                    {CATEGORY_LABELS[row.category]}
+                                    {row.categoryName ??
+                                      getCategoryLabel(row.category)}
                                   </strong>
                                   {row.isProduce && (
                                     <span className="pill pill--warning">
@@ -1273,8 +1361,10 @@ export function AnalyticsPanel({
               </>
             )}
           </div>
+          )}
 
           {/* 1B. Supplier Performance (7 / 30 days) */}
+          {detailSection === 'categories' && (
           <div className="sheet-band">
             <div className="sheet-section-header">
               <div>
@@ -1399,9 +1489,10 @@ export function AnalyticsPanel({
               </div>
             )}
           </div>
+          )}
 
           {/* 1B-2. Performance by Product Family & Brand (Mayonesa vs Ketchup / Hellmann's vs JB) */}
-          {((data.groupPerformance && data.groupPerformance.length > 0) ||
+          {detailSection === 'categories' && ((data.groupPerformance && data.groupPerformance.length > 0) ||
             (data.brandPerformance && data.brandPerformance.length > 0)) && (() => {
             const groups = data.groupPerformance ?? [];
             const brands = data.brandPerformance ?? [];
@@ -1630,7 +1721,7 @@ export function AnalyticsPanel({
                               )
                             }
                           >
-                            <span>Preparar pedido</span>
+                            <span>Armar pedido</span>
                             <ArrowRightIcon size={14} />
                           </button>
                         )}
@@ -1671,7 +1762,7 @@ export function AnalyticsPanel({
                               </span>
                             </div>
                             <span className="table-subtext tabular-nums">
-                              {CATEGORY_LABELS[item.category]} · Mín:{' '}
+                              {getCategoryLabel(item.category)} · Mín:{' '}
                               {formatStockAmount(
                                 item.effectiveMinStockAmount,
                                 item.pricingMode
@@ -1820,7 +1911,7 @@ export function AnalyticsPanel({
                                   {item.formatLabel
                                     ? `${item.formatLabel} · `
                                     : ''}
-                                  {CATEGORY_LABELS[item.category]} ·{' '}
+                                  {getCategoryLabel(item.category)} ·{' '}
                                   {item.salesCount}{' '}
                                   {item.salesCount === 1 ? 'venta' : 'ventas'}
                                 </div>
@@ -1935,6 +2026,7 @@ export function AnalyticsPanel({
           </div>
 
           {/* 3. Peak Hours */}
+          {detailSection === 'trends' && (
           <div className="sheet-band">
             <div className="sheet-section-header">
               <div>
@@ -2010,8 +2102,10 @@ export function AnalyticsPanel({
               </div>
             )}
           </div>
+          )}
 
           {/* 4. Supplier / Feria Price Creep (All-time) */}
+          {detailSection === 'margins' && (
           <div className="sheet-band">
             <div className="sheet-section-header">
               <div>
@@ -2052,6 +2146,9 @@ export function AnalyticsPanel({
                       <th className="col-num">Último costo</th>
                       <th className="col-num">Variación ($)</th>
                       <th className="col-num">Variación (%)</th>
+                      {onAdjustProductPrice && (
+                        <th className="col-actions">Acción</th>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
@@ -2103,7 +2200,7 @@ export function AnalyticsPanel({
                                 )}
                               </div>
                               <div className="table-subtext">
-                                {CATEGORY_LABELS[item.category]}
+                                {getCategoryLabel(item.category)}
                                 {item.currentSalePriceClp !== null
                                   ? ` · Venta actual: ${formatPriceWithUnit(
                                       item.currentSalePriceClp,
@@ -2168,6 +2265,21 @@ export function AnalyticsPanel({
                               {formatSignedPercent(item.changePct)}
                             </strong>
                           </td>
+                          {onAdjustProductPrice && (
+                            <td className="col-actions">
+                              {item.productActive && (
+                                <button
+                                  type="button"
+                                  className="btn btn--secondary btn--sm"
+                                  onClick={() =>
+                                    onAdjustProductPrice(item.productName)
+                                  }
+                                >
+                                  Ajustar precio
+                                </button>
+                              )}
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -2176,9 +2288,10 @@ export function AnalyticsPanel({
               </div>
             )}
           </div>
+          )}
 
           {/* 4B. Inventory Cash & Turnover (DOMAIN.md §6) */}
-          {data.inventoryCash && (
+          {detailSection === 'buying' && data.inventoryCash && (
             <div className="sheet-band">
               <div className="sheet-section-header">
                 <div>
@@ -2265,7 +2378,7 @@ export function AnalyticsPanel({
                       className="inventory-cash-cat-pill tabular-nums"
                     >
                       <span className="inventory-cash-cat-name">
-                        {CATEGORY_LABELS[cat.category]}
+                        {getCategoryLabel(cat.category)}
                       </span>
                       <strong>{formatClp(cat.stockValueClp)}</strong>
                       {cat.sharePct !== null && (
@@ -2359,7 +2472,7 @@ export function AnalyticsPanel({
                                     item.stockAmount,
                                     item.pricingMode
                                   )}{' '}
-                                  · {CATEGORY_LABELS[item.category]}
+                                  · {getCategoryLabel(item.category)}
                                 </div>
                               </div>
                             </div>

@@ -1144,7 +1144,35 @@ describe('HTTP API end-to-end regression suite', () => {
     assert.equal(hardDeleteNeighbor.status, 200);
     assert.equal(hardDeleteNeighbor.json.mode, 'deleted');
 
-    // 2. Neighbor WITH fiado_ledger history archives cleanly and disappears from directory & ledger access
+    // 2. Neighbor WITH unpaid balance cannot be deleted (409) until settled to $0
+    const blockedDebtDelete = await apiJson(
+      baseUrl,
+      `/api/fiado/customers/${neighbor.id}`,
+      { method: 'DELETE', body: { operatorId } }
+    );
+    assert.equal(blockedDebtDelete.status, 409);
+
+    const ledgerBeforePay = await apiJson(
+      baseUrl,
+      `/api/fiado/customers/${neighbor.id}/ledger`
+    );
+    assert.equal(ledgerBeforePay.status, 200);
+    const owedAmount = ledgerBeforePay.json.customer.currentBalanceClp;
+    assert.ok(owedAmount > 0);
+
+    const settleRes = await apiJson(baseUrl, '/api/fiado/entries', {
+      method: 'POST',
+      body: {
+        customerId: neighbor.id,
+        operatorId,
+        entryType: 'payment',
+        amountClp: owedAmount,
+        note: 'Pago total previo a archivar',
+      },
+    });
+    assert.equal(settleRes.status, 201);
+    assert.equal(settleRes.json.customer.currentBalanceClp, 0);
+
     const archiveNeighbor = await apiJson(
       baseUrl,
       `/api/fiado/customers/${neighbor.id}`,
@@ -1281,6 +1309,2064 @@ describe('HTTP API end-to-end regression suite', () => {
       ),
       false
     );
+  });
+
+  it('supports dynamic categories CRUD, delete protection when in use, and decoupled unit bread pricing', async () => {
+    // Seeded categories exposed via /api/config and /api/categories
+    const cfgRes = await apiJson(baseUrl, '/api/config');
+    assert.equal(cfgRes.status, 200);
+    assert.ok(Array.isArray(cfgRes.json.config.categories));
+    assert.equal(cfgRes.json.config.categories.length, 8);
+
+    // Create custom categories (electronics, toys)
+    const elecRes = await apiJson(baseUrl, '/api/categories', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Electrónica y Cargadores',
+        iconKey: 'electronics',
+        colorToken: 'cerulean',
+        isPerishable: false,
+      },
+    });
+    assert.equal(elecRes.status, 201);
+    assert.equal(elecRes.json.category.slug, 'electronica-y-cargadores');
+
+    const toysRes = await apiJson(baseUrl, '/api/categories', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Juguetes',
+        iconKey: 'toy',
+        colorToken: 'lavender',
+      },
+    });
+    assert.equal(toysRes.status, 201);
+    assert.equal(toysRes.json.category.slug, 'juguetes');
+    assert.equal(toysRes.json.category.productCount, 0);
+    assert.equal(toysRes.json.category.archivedProductCount, 0);
+
+    // Duplicate name rejected with 409
+    const dupCat = await apiJson(baseUrl, '/api/categories', {
+      method: 'POST',
+      body: { operatorId, name: 'juguetes' },
+    });
+    assert.equal(dupCat.status, 409);
+
+    // Rename category keeping slug stable
+    const renamedCat = await apiJson(
+      baseUrl,
+      '/api/categories/electronica-y-cargadores',
+      {
+        method: 'PATCH',
+        body: { operatorId, name: 'Electrónica y Cables' },
+      }
+    );
+    assert.equal(renamedCat.status, 200);
+    assert.equal(renamedCat.json.category.name, 'Electrónica y Cables');
+    assert.equal(renamedCat.json.category.slug, 'electronica-y-cargadores');
+
+    // Create Pan Hallulla sold per UNIT (decoupled from forced weight_g)
+    const hallullaRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Pan Hallulla',
+        barcode: null,
+        category: 'pan',
+        pricingMode: 'unit',
+        salePriceClp: 250,
+        costClp: 150,
+        supplierName: 'Panadería El Sol',
+        quickAccess: true,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(hallullaRes.status, 201);
+    assert.equal(hallullaRes.json.product.pricingMode, 'unit');
+
+    // Create product inside custom category
+    const chargerRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Cargador USB-C',
+        barcode: '7809988776655',
+        category: 'electronica-y-cargadores',
+        pricingMode: 'unit',
+        salePriceClp: 4990,
+        costClp: 2800,
+        supplierName: 'Importadora Central',
+        brand: 'Anker',
+        quickAccess: false,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(chargerRes.status, 201);
+
+    // Sell both items
+    const saleRes = await apiJson(baseUrl, '/api/sales/checkout', {
+      method: 'POST',
+      body: {
+        operatorId,
+        paymentMethod: 'cash',
+        items: [
+          { productId: hallullaRes.json.product.id, quantity: 4 },
+          { productId: chargerRes.json.product.id, quantity: 1 },
+        ],
+      },
+    });
+    assert.equal(saleRes.status, 201);
+
+    // Analytics includes custom category with dynamic categoryName
+    const analytics = await apiJson(baseUrl, '/api/analytics?days=7');
+    assert.equal(analytics.status, 200);
+    const elecMargin = analytics.json.marginByCategory.find(
+      (c) => c.category === 'electronica-y-cargadores'
+    );
+    assert.ok(elecMargin, 'Custom category should appear in marginByCategory');
+    assert.equal(elecMargin.categoryName, 'Electrónica y Cables');
+    assert.equal(elecMargin.revenueClp, 4990);
+    assert.equal(elecMargin.isProduce, false);
+
+    // Block deleting category in use (409) and system category 'otros' (409)
+    const blockedDelete = await apiJson(
+      baseUrl,
+      '/api/categories/electronica-y-cargadores',
+      { method: 'DELETE', body: { operatorId } }
+    );
+    assert.equal(blockedDelete.status, 409);
+
+    const blockedOtros = await apiJson(baseUrl, '/api/categories/otros', {
+      method: 'DELETE',
+      body: { operatorId },
+    });
+    assert.equal(blockedOtros.status, 409);
+
+    // Allow deleting unused custom category
+    const deletedUnused = await apiJson(baseUrl, '/api/categories/juguetes', {
+      method: 'DELETE',
+      body: { operatorId },
+    });
+    assert.equal(deletedUnused.status, 200);
+    assert.equal(deletedUnused.json.deletedSlug, 'juguetes');
+
+    // Reject product with unknown category slug
+    const badCatProd = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Inválido',
+        category: 'no-existe',
+        pricingMode: 'unit',
+        salePriceClp: 1000,
+        costClp: 500,
+        quickAccess: false,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(badCatProd.status, 400);
+
+    // Legacy pricingMode 'pan' normalizes cleanly to 'weight_g'
+    const legacyPanProd = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Pan Amasado Kilo',
+        category: 'pan',
+        pricingMode: 'pan',
+        salePriceClp: 2200,
+        costClp: 1400,
+        quickAccess: false,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(legacyPanProd.status, 201);
+    assert.equal(legacyPanProd.json.product.pricingMode, 'weight_g');
+  });
+
+  it('consolidates monthly bread price updates, history, and daily kg/dozen deliveries', async () => {
+    // Config exposes breadPricing defaults ($250/u, $3.000/docena, $2.500/docena cost -> $208/u)
+    const cfgRes = await apiJson(baseUrl, '/api/config');
+    assert.equal(cfgRes.status, 200);
+    assert.equal(cfgRes.json.config.breadPricing.salePriceUnitClp, 250);
+    assert.equal(cfgRes.json.config.breadPricing.dozenSalePriceClp, 3000);
+    assert.equal(cfgRes.json.config.breadPricing.costBasis, 'dozen');
+    assert.equal(cfgRes.json.config.breadPricing.costInputClp, 2500);
+    assert.equal(cfgRes.json.config.breadPricing.computedUnitCostClp, 208);
+
+    // Create Marraqueta (linked), Hallulla (linked), and Pan de Molde (NOT linked)
+    const hallullaRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Hallulla Fresca',
+        category: 'pan',
+        pricingMode: 'unit',
+        salePriceClp: 250,
+        costClp: 208,
+        usesBreadPricing: true,
+        quickAccess: true,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(hallullaRes.status, 201);
+    const hallullaId = hallullaRes.json.product.id;
+
+    const marraquetaRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Marraqueta Fresca',
+        category: 'pan',
+        pricingMode: 'unit',
+        salePriceClp: 250,
+        costClp: 208,
+        usesBreadPricing: true,
+        quickAccess: true,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(marraquetaRes.status, 201);
+    const marraquetaId = marraquetaRes.json.product.id;
+
+    const moldeRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Pan de Molde Especial',
+        category: 'pan',
+        pricingMode: 'unit',
+        salePriceClp: 1990,
+        costClp: 1400,
+        usesBreadPricing: false,
+        quickAccess: false,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(moldeRes.status, 201);
+    const moldeId = moldeRes.json.product.id;
+
+    // Historical sale snapshot at $250 BEFORE monthly increase
+    const oldSale = await apiJson(baseUrl, '/api/sales/checkout', {
+      method: 'POST',
+      body: {
+        operatorId,
+        paymentMethod: 'cash',
+        items: [{ productId: hallullaId, quantity: 4 }],
+      },
+    });
+    assert.equal(oldSale.status, 201);
+    assert.equal(oldSale.json.totalClp, 1000);
+
+    // Monthly bread price update: $270/u, provider charges $2.640/docena ($220/u)
+    const updateRes = await apiJson(baseUrl, '/api/bread-pricing/update', {
+      method: 'POST',
+      body: {
+        operatorId,
+        salePriceUnitClp: 270,
+        costBasis: 'dozen',
+        costInputClp: 2640,
+        unitsPerKg: 10,
+        effectiveDate: '2026-11-01',
+        productIds: [hallullaId, marraquetaId],
+        note: 'Alza noviembre panadería',
+      },
+    });
+    assert.equal(updateRes.status, 200);
+    assert.equal(updateRes.json.config.salePriceUnitClp, 270);
+    assert.equal(updateRes.json.config.computedUnitCostClp, 220);
+    assert.equal(updateRes.json.history.length, 1);
+    assert.equal(updateRes.json.history[0].effectiveDate, '2026-11-01');
+    assert.equal(updateRes.json.history[0].updatedProductsCount, 2);
+
+    const hallullaAfter = await apiJson(baseUrl, `/api/products/${hallullaId}`);
+    assert.equal(hallullaAfter.json.product.salePriceClp, 270);
+    assert.equal(hallullaAfter.json.product.costClp, 220);
+    assert.equal(hallullaAfter.json.product.usesBreadPricing, true);
+
+    // Pan de Molde was NOT checked, so price stays $1.990
+    const moldeAfter = await apiJson(baseUrl, `/api/products/${moldeId}`);
+    assert.equal(moldeAfter.json.product.salePriceClp, 1990);
+    assert.equal(moldeAfter.json.product.usesBreadPricing, false);
+
+    // Daily fresh bakery delivery: 9 kg (~90 panes @ 10/kg), $18.900 total ($210/u)
+    // Split 50 Hallulla + 40 Marraqueta
+    const deliveryRes = await apiJson(baseUrl, '/api/bread-pricing/delivery', {
+      method: 'POST',
+      body: {
+        operatorId,
+        supplierName: 'Panadería El Sol',
+        inputMode: 'kg',
+        unitsPerKg: 10,
+        rawWeightGrams: 9000,
+        totalCostClp: 18900,
+        updateProductCost: true,
+        note: 'Pan fresco mañana',
+        allocations: [
+          { productId: hallullaId, units: 50 },
+          { productId: marraquetaId, units: 40 },
+        ],
+      },
+    });
+    assert.equal(deliveryRes.status, 201);
+    assert.equal(deliveryRes.json.totalUnits, 90);
+    assert.equal(deliveryRes.json.computedUnitCostClp, 210);
+    const sumCost = deliveryRes.json.purchases.reduce(
+      (acc, p) => acc + p.totalCostClp,
+      0
+    );
+    assert.equal(sumCost, 18900);
+
+    // Stock of Hallulla was -4, +50 => 46; Marraqueta 0 + 40 => 40
+    const hallullaStock = await apiJson(baseUrl, `/api/products/${hallullaId}`);
+    const marraquetaStock = await apiJson(
+      baseUrl,
+      `/api/products/${marraquetaId}`
+    );
+    assert.equal(hallullaStock.json.product.stockAmount, 46);
+    assert.equal(hallullaStock.json.product.costClp, 210);
+    assert.equal(marraquetaStock.json.product.stockAmount, 40);
+  });
+
+  it('serves /api/bootstrap and manages store logo upload, ETag 304, ZIP backup, and deletion', async () => {
+    const bootRes = await apiJson(baseUrl, '/api/bootstrap');
+    assert.equal(bootRes.status, 200);
+    assert.equal(bootRes.json.status, 'ok');
+    assert.equal(bootRes.json.database.journalMode, 'wal');
+    assert.ok(bootRes.json.config);
+    assert.ok(Array.isArray(bootRes.json.products));
+    assert.ok(bootRes.json.recentSales);
+    assert.ok(Array.isArray(bootRes.json.operators));
+    assert.ok(Array.isArray(bootRes.json.fiadoCustomers));
+
+    // Invalid payload must return 400
+    const badLogoRes = await apiJson(baseUrl, '/api/settings/logo', {
+      method: 'POST',
+      body: {
+        operatorId,
+        imageDataUrl: 'data:image/png;base64,bm90LWEtcmVhbC1wbmc=',
+      },
+    });
+    assert.equal(badLogoRes.status, 400);
+
+    // Valid minimal 1x1 transparent PNG
+    const tinyPngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const uploadRes = await apiJson(baseUrl, '/api/settings/logo', {
+      method: 'POST',
+      body: { operatorId, imageDataUrl: tinyPngDataUrl },
+    });
+    assert.equal(uploadRes.status, 200);
+    const logoUrl = uploadRes.json.config.store.logoUrl;
+    assert.match(logoUrl, /^\/api\/store-logo\/store-logo-[a-f0-9]{16}\.png$/);
+
+    // Fetch logo with ETag and verify 304 on If-None-Match
+    const firstLogoFetch = await fetch(`${baseUrl}${logoUrl}`);
+    assert.equal(firstLogoFetch.status, 200);
+    assert.equal(firstLogoFetch.headers.get('content-type'), 'image/png');
+    const etag = firstLogoFetch.headers.get('etag');
+    assert.ok(etag);
+    await firstLogoFetch.arrayBuffer();
+
+    const cachedLogoFetch = await fetch(`${baseUrl}${logoUrl}`, {
+      headers: { 'If-None-Match': etag },
+    });
+    assert.equal(cachedLogoFetch.status, 304);
+
+    // Update logo size & show-title flag
+    const patchRes = await apiJson(baseUrl, '/api/settings', {
+      method: 'PATCH',
+      body: { operatorId, logoSize: 'large', logoShowTitle: false },
+    });
+    assert.equal(patchRes.status, 200);
+    assert.equal(patchRes.json.config.store.logoSize, 'large');
+    assert.equal(patchRes.json.config.store.logoShowTitle, false);
+
+    // Confirm logo is bundled in full ZIP backup
+    const zipRes = await fetch(`${baseUrl}/api/backups/full-export`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ operatorId }),
+    });
+    assert.equal(zipRes.status, 200);
+    const zipBuf = Buffer.from(await zipRes.arrayBuffer());
+    const expectedEntryName = `product-images/${logoUrl.split('/').pop()}`;
+    assert.equal(
+      zipBuf.includes(Buffer.from(expectedEntryName, 'utf8')),
+      true,
+      `Expected full ZIP backup to include "${expectedEntryName}"`
+    );
+
+    // Delete logo and confirm 404 on old URL
+    const deleteRes = await apiJson(baseUrl, '/api/settings/logo', {
+      method: 'DELETE',
+      body: { operatorId },
+    });
+    assert.equal(deleteRes.status, 200);
+    assert.equal(deleteRes.json.config.store.logoUrl, null);
+
+    const goneRes = await fetch(`${baseUrl}${logoUrl}`);
+    assert.equal(goneRes.status, 404);
+  });
+
+  it('creates product with audited initialStockAmount and requires operatorId when > 0', async () => {
+    const noPinRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Galleta Sin PIN',
+        category: 'confites',
+        pricingMode: 'unit',
+        salePriceClp: 500,
+        costClp: 300,
+        initialStockAmount: 24,
+        quickAccess: false,
+        active: true,
+      },
+    });
+    assert.equal(noPinRes.status, 400);
+
+    const createdRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Galleta Stock Inicial',
+        category: 'confites',
+        pricingMode: 'unit',
+        salePriceClp: 500,
+        costClp: 300,
+        initialStockAmount: 24,
+        quickAccess: false,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(createdRes.status, 201);
+    const createdId = createdRes.json.product.id;
+    assert.equal(createdRes.json.product.stockAmount, 24);
+
+    const adjustmentsRes = await apiJson(
+      baseUrl,
+      '/api/inventory/adjustments'
+    );
+    assert.equal(adjustmentsRes.status, 200);
+    const initialAdj = adjustmentsRes.json.adjustments.find(
+      (a) => a.productId === createdId && a.reason === 'Stock inicial'
+    );
+    assert.ok(initialAdj, 'Expected "Stock inicial" audit row');
+    assert.equal(initialAdj.previousStockAmount, 0);
+    assert.equal(initialAdj.deltaAmount, 24);
+    assert.equal(initialAdj.newStockAmount, 24);
+    assert.equal(initialAdj.operatorId, operatorId);
+  });
+
+  it('manages configurable returnable bottles across sales, cash close refunds, and atomic batch exchanges', async () => {
+    // 1. Create a configurable plastic-pack returnable pool
+    const createTypeRes = await apiJson(baseUrl, '/api/returnables/types', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Pack Plástico Test 2 L',
+        supplierName: 'Coca-Cola',
+        containerLabel: 'pack plástico',
+        bottlesPerCrate: 6,
+        depositClp: 600,
+        initialEmptyBottles: 0,
+      },
+    });
+    assert.equal(createTypeRes.status, 201);
+    const returnableTypeId = createTypeRes.json.type.id;
+    assert.equal(createTypeRes.json.type.containerLabel, 'pack plástico');
+    assert.equal(createTypeRes.json.type.bottlesPerCrate, 6);
+
+    // 2. Create a returnable drink linked to that pool
+    const drinkRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Coca-Cola 2 L Retornable Test',
+        category: 'bebidas',
+        pricingMode: 'unit',
+        salePriceClp: 1900,
+        costClp: 1400,
+        defaultPackSize: 6,
+        returnableTypeId,
+        quickAccess: false,
+        active: true,
+      },
+    });
+    assert.equal(drinkRes.status, 201);
+    const drinkId = drinkRes.json.product.id;
+    assert.equal(drinkRes.json.product.returnableTypeId, returnableTypeId);
+
+    // 3. Sell 2 units with 1 missing bottle -> $3.800 + $600 deposit = $4.400, +1 empty in bodega
+    const checkoutRes = await apiJson(baseUrl, '/api/sales/checkout', {
+      method: 'POST',
+      body: {
+        operatorId,
+        paymentMethod: 'cash',
+        items: [
+          {
+            productId: drinkId,
+            quantity: 2,
+            missingReturnableBottles: 1,
+          },
+        ],
+      },
+    });
+    assert.equal(checkoutRes.status, 201);
+    assert.equal(checkoutRes.json.totalClp, 4400);
+    assert.equal(checkoutRes.json.sales[0].returnableDepositClp, 600);
+    assert.equal(checkoutRes.json.sales[0].returnableBottlesReturned, 1);
+    assert.equal(checkoutRes.json.sales[0].returnableBottlesCharged, 1);
+
+    const overviewAfterSale = await apiJson(baseUrl, '/api/returnables');
+    assert.equal(overviewAfterSale.status, 200);
+    const poolAfterSale = overviewAfterSale.json.types.find(
+      (t) => t.id === returnableTypeId
+    );
+    assert.equal(poolAfterSale.emptyBottlesCount, 1);
+
+    // 4. Customer returns 1 empty bottle with cash refund ($600)
+    const retRes = await apiJson(baseUrl, '/api/returnables/movements', {
+      method: 'POST',
+      body: {
+        operatorId,
+        returnableTypeId,
+        action: 'customer_return',
+        bottlesCount: 1,
+        refundDeposit: true,
+        note: 'Devolución envase cliente',
+      },
+    });
+    assert.equal(retRes.status, 201);
+    assert.equal(retRes.json.type.emptyBottlesCount, 2);
+
+    // Verify cash close preview tracks the $600 refund
+    const closePreview = await apiJson(baseUrl, '/api/cash-close/preview');
+    assert.equal(closePreview.status, 200);
+    assert.ok(closePreview.json.returnableRefundsClp >= 600);
+
+    // 5. Batch purchase trying to exchange 3 empties when only 2 exist -> 409 atomic rollback
+    const failBatch = await apiJson(baseUrl, '/api/purchases/batch', {
+      method: 'POST',
+      body: {
+        operatorId,
+        sourceType: 'wholesale',
+        supplierName: 'Coca-Cola',
+        items: [
+          {
+            productId: drinkId,
+            quantity: 6,
+            totalCostClp: 8400,
+            updateProductCost: true,
+          },
+        ],
+        returnableExchanges: [{ returnableTypeId, bottlesExchanged: 3 }],
+      },
+    });
+    assert.equal(failBatch.status, 409);
+
+    // 6. Batch purchase exchanging 2 empties -> succeeds, bodega empties drops to 0
+    const okBatch = await apiJson(baseUrl, '/api/purchases/batch', {
+      method: 'POST',
+      body: {
+        operatorId,
+        sourceType: 'wholesale',
+        supplierName: 'Coca-Cola',
+        items: [
+          {
+            productId: drinkId,
+            quantity: 6,
+            totalCostClp: 8400,
+            updateProductCost: true,
+          },
+        ],
+        returnableExchanges: [{ returnableTypeId, bottlesExchanged: 2 }],
+      },
+    });
+    assert.equal(okBatch.status, 201);
+    const poolAfterBatch = okBatch.json.returnableTypes.find(
+      (t) => t.id === returnableTypeId
+    );
+    assert.equal(poolAfterBatch.emptyBottlesCount, 0);
+  });
+
+  it('tracks supplier invoices (factura, N° factura, pending->paid) and Coca-Cola/CCU/Fruna overview', async () => {
+    const prodRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Fanta Naranja Lata 350 ml',
+        category: 'bebidas',
+        pricingMode: 'unit',
+        salePriceClp: 1000,
+        costClp: 650,
+        supplierName: 'Coca-Cola',
+        defaultPackSize: 6,
+        quickAccess: false,
+        active: true,
+      },
+    });
+    assert.equal(prodRes.status, 201);
+    const fantaId = prodRes.json.product.id;
+
+    // Record a pending factura with structured invoiceNumber & printed total
+    const invRes = await apiJson(baseUrl, '/api/purchases/batch', {
+      method: 'POST',
+      body: {
+        operatorId,
+        sourceType: 'wholesale',
+        supplierName: 'Coca-Cola',
+        documentType: 'factura',
+        invoiceNumber: '482910',
+        invoiceTotalClp: 15600,
+        paymentStatus: 'pending',
+        paymentMethod: 'credit',
+        note: 'Camión jueves',
+        items: [
+          {
+            productId: fantaId,
+            packs: 4,
+            unitsPerPack: 6,
+            packCostClp: 3900,
+            updateProductCost: true,
+          },
+        ],
+      },
+    });
+    assert.equal(invRes.status, 201);
+    assert.ok(invRes.json.purchaseBatchId);
+    assert.equal(invRes.json.documentType, 'factura');
+    assert.equal(invRes.json.invoiceNumber, '482910');
+    assert.equal(invRes.json.paymentStatus, 'pending');
+    const batchId = invRes.json.purchaseBatchId;
+
+    // Suppliers overview serves live multi-supplier directory with pinned distributors and invoice totals
+    const overviewRes = await apiJson(
+      baseUrl,
+      '/api/inventory/suppliers/overview'
+    );
+    assert.equal(overviewRes.status, 200);
+    const overviewNames = overviewRes.json.suppliers.map((s) => s.supplierName);
+    for (const expected of ['Coca-Cola', 'CCU', 'Fruna', 'Panadería']) {
+      assert.ok(
+        overviewNames.includes(expected),
+        `Expected seeded supplier "${expected}" in overview`
+      );
+    }
+    const cocaCard = overviewRes.json.suppliers.find(
+      (s) => s.supplierName === 'Coca-Cola'
+    );
+    assert.ok(cocaCard, 'Coca-Cola card should exist');
+    assert.equal(cocaCard.isPinned, true);
+    assert.equal(cocaCard.pendingInvoicesCount, 1);
+    assert.equal(cocaCard.pendingAmountClp, 15600);
+    assert.equal(cocaCard.lastInvoiceNumber, '482910');
+
+    // Search grouped invoices by N° de factura
+    const listRes = await apiJson(
+      baseUrl,
+      '/api/inventory/invoices?q=482910'
+    );
+    assert.equal(listRes.status, 200);
+    assert.equal(listRes.json.invoices.length, 1);
+    assert.equal(listRes.json.invoices[0].batchId, batchId);
+    assert.equal(listRes.json.invoices[0].linesTotalClp, 15600);
+    assert.equal(listRes.json.invoices[0].paymentStatus, 'pending');
+
+    // Mark invoice as paid by transfer
+    const payRes = await apiJson(
+      baseUrl,
+      `/api/inventory/invoices/${encodeURIComponent(batchId)}/payment`,
+      {
+        method: 'PATCH',
+        body: { operatorId, paymentMethod: 'transfer' },
+      }
+    );
+    assert.equal(payRes.status, 200);
+    assert.equal(payRes.json.invoice.paymentStatus, 'paid');
+    assert.equal(payRes.json.invoice.paymentMethod, 'transfer');
+
+    // Second mark must return 409
+    const dupPayRes = await apiJson(
+      baseUrl,
+      `/api/inventory/invoices/${encodeURIComponent(batchId)}/payment`,
+      {
+        method: 'PATCH',
+        body: { operatorId, paymentMethod: 'cash' },
+      }
+    );
+    assert.equal(dupPayRes.status, 409);
+  });
+
+  it('archives operators referenced only by newer tables, tracks returnables in POST /api/sales, splits bread deliveries safely, and reconciles analytics', async () => {
+    // 1. Operator referenced only by product_categories, bread_price_history, returnables, or paid_by_operator_id must archive (not 500)
+    const opCatRes = await apiJson(baseUrl, '/api/operators', {
+      method: 'POST',
+      body: { operatorId, name: 'Op Categorias', pin: '1111' },
+    });
+    assert.equal(opCatRes.status, 201);
+    const opCatId = opCatRes.json.operator.id;
+    const catRes = await apiJson(baseUrl, '/api/categories', {
+      method: 'POST',
+      body: {
+        operatorId: opCatId,
+        name: 'Bazar Test',
+        iconKey: 'general',
+        colorToken: 'sky',
+        isPerishable: false,
+      },
+    });
+    assert.equal(catRes.status, 201);
+    const delOpCat = await apiJson(baseUrl, `/api/operators/${opCatId}`, {
+      method: 'DELETE',
+      body: { operatorId },
+    });
+    assert.equal(delOpCat.status, 200);
+    assert.equal(delOpCat.json.mode, 'archived');
+
+    // 2. Reject impossible calendar date on bread pricing update
+    const badDateRes = await apiJson(baseUrl, '/api/bread-pricing/update', {
+      method: 'POST',
+      body: {
+        operatorId,
+        salePriceUnitClp: 250,
+        costBasis: 'dozen',
+        costInputClp: 2500,
+        unitsPerKg: 10,
+        effectiveDate: '2026-02-31',
+      },
+    });
+    assert.equal(badDateRes.status, 400);
+
+    // 3. Bread delivery proportional split edge case (3 varieties, totalCostClp = 3 -> 1 CLP each, grouped batch)
+    const b1 = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Pan Split A',
+        category: 'pan',
+        pricingMode: 'unit',
+        salePriceClp: 250,
+        costClp: 200,
+        usesBreadPricing: true,
+        quickAccess: false,
+        active: true,
+      },
+    });
+    const b2 = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Pan Split B',
+        category: 'pan',
+        pricingMode: 'unit',
+        salePriceClp: 250,
+        costClp: 200,
+        usesBreadPricing: true,
+        quickAccess: false,
+        active: true,
+      },
+    });
+    const b3 = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Pan Split C',
+        category: 'pan',
+        pricingMode: 'unit',
+        salePriceClp: 250,
+        costClp: 200,
+        usesBreadPricing: true,
+        quickAccess: false,
+        active: true,
+      },
+    });
+    assert.equal(b1.status, 201);
+    assert.equal(b2.status, 201);
+    assert.equal(b3.status, 201);
+
+    // PUT /api/products/:id omitting usesBreadPricing must preserve true
+    const editBreadRes = await apiJson(
+      baseUrl,
+      `/api/products/${b1.json.product.id}`,
+      {
+        method: 'PUT',
+        body: {
+          operatorId,
+          name: 'Pan Split A Editado',
+          category: 'pan',
+          pricingMode: 'unit',
+          salePriceClp: 250,
+          costClp: 200,
+          active: true,
+        },
+      }
+    );
+    assert.equal(editBreadRes.status, 200);
+    assert.equal(editBreadRes.json.product.usesBreadPricing, true);
+
+    // PUT /api/products/:id changing active without operatorId must return 401
+    const deactivateNoOp = await apiJson(
+      baseUrl,
+      `/api/products/${b1.json.product.id}`,
+      {
+        method: 'PUT',
+        body: {
+          name: 'Pan Split A Editado',
+          category: 'pan',
+          pricingMode: 'unit',
+          salePriceClp: 250,
+          costClp: 200,
+          active: false,
+        },
+      }
+    );
+    assert.equal(deactivateNoOp.status, 401);
+
+    const splitDelRes = await apiJson(baseUrl, '/api/bread-pricing/delivery', {
+      method: 'POST',
+      body: {
+        operatorId,
+        supplierName: 'Panadería Test Split',
+        inputMode: 'unit',
+        unitsPerKg: 10,
+        totalCostClp: 3,
+        updateProductCost: false,
+        allocations: [
+          { productId: b1.json.product.id, units: 1 },
+          { productId: b2.json.product.id, units: 1 },
+          { productId: b3.json.product.id, units: 1 },
+        ],
+      },
+    });
+    assert.equal(splitDelRes.status, 201);
+    assert.equal(splitDelRes.json.purchases.length, 3);
+    assert.ok(splitDelRes.json.purchases[0].purchaseBatchId);
+    assert.equal(
+      splitDelRes.json.purchases[0].purchaseBatchId,
+      splitDelRes.json.purchases[2].purchaseBatchId
+    );
+    assert.equal(
+      splitDelRes.json.purchases.reduce((sum, p) => sum + p.totalCostClp, 0),
+      3
+    );
+
+    // 4. POST /api/sales (recordQuickSale) tracks returnable bottle deposits properly
+    const poolRes = await apiJson(baseUrl, '/api/returnables/types', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Envase QuickSale Test',
+        supplierName: 'CCU',
+        containerLabel: 'jaba',
+        bottlesPerCrate: 9,
+        depositClp: 500,
+        initialEmptyBottles: 0,
+      },
+    });
+    assert.equal(poolRes.status, 201);
+    const poolId = poolRes.json.type.id;
+
+    const drinkRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Bebida Ret QuickSale',
+        category: 'bebidas',
+        pricingMode: 'unit',
+        salePriceClp: 1500,
+        costClp: 900,
+        returnableTypeId: poolId,
+        quickAccess: false,
+        active: true,
+      },
+    });
+    assert.equal(drinkRes.status, 201);
+
+    const quickSaleRes = await apiJson(baseUrl, '/api/sales', {
+      method: 'POST',
+      body: {
+        operatorId,
+        productId: drinkRes.json.product.id,
+        paymentMethod: 'cash',
+        quantity: 2,
+        missingReturnableBottles: 1,
+      },
+    });
+    assert.equal(quickSaleRes.status, 201);
+    assert.equal(quickSaleRes.json.sale.returnableDepositClp, 500);
+    assert.equal(quickSaleRes.json.sale.returnableBottlesCharged, 1);
+    assert.equal(quickSaleRes.json.sale.returnableBottlesReturned, 1);
+    assert.equal(quickSaleRes.json.sale.totalClp, 3500);
+    const updatedPool = quickSaleRes.json.returnableTypes.find(
+      (t) => t.id === poolId
+    );
+    assert.equal(updatedPool.emptyBottlesCount, 1);
+
+    // 5. GET /api/returnables rejects invalid limit cleanly (400)
+    const badRetLimit = await apiJson(baseUrl, '/api/returnables?limit=abc');
+    assert.equal(badRetLimit.status, 400);
+
+    // 6. Analytics revenue & timeline reconcile identically after returnable deposits
+    const analyticsRes = await apiJson(baseUrl, '/api/analytics?days=7');
+    assert.equal(analyticsRes.status, 200);
+    const a = analyticsRes.json;
+    const timelineRevenueSum = a.timeline.buckets.reduce(
+      (sum, b) => sum + b.revenueClp,
+      0
+    );
+    const timelineMarginSum = a.timeline.buckets.reduce(
+      (sum, b) => sum + b.trueMarginClp,
+      0
+    );
+    assert.equal(timelineRevenueSum, a.marginTotals.revenueClp);
+    assert.equal(timelineMarginSum, a.marginTotals.trueMarginClp);
+    assert.equal(a.paymentSummary.totalRevenueClp, a.marginTotals.revenueClp);
+  });
+
+  it('prorates shipping cost into landed unit cost, updates sale prices inside batch purchases, and supports atomic bulk price updates', async () => {
+    const p1Res = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Galleta Online A',
+        category: 'confites',
+        pricingMode: 'unit',
+        salePriceClp: 1000,
+        costClp: 600,
+        supplierName: 'Web Mayorista',
+        quickAccess: false,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(p1Res.status, 201);
+    const p1Id = p1Res.json.product.id;
+
+    const p2Res = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Galleta Online B',
+        category: 'confites',
+        pricingMode: 'unit',
+        salePriceClp: 1200,
+        costClp: 700,
+        supplierName: 'Web Mayorista',
+        quickAccess: false,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(p2Res.status, 201);
+    const p2Id = p2Res.json.product.id;
+
+    // Batch purchase with odd shipping cost ($1.001) across 2 lines ($10.000 + $10.000)
+    // Largest-remainder ensures exact sum: 501 + 500 = 1001
+    const batchRes = await apiJson(baseUrl, '/api/purchases/batch', {
+      method: 'POST',
+      body: {
+        operatorId,
+        sourceType: 'wholesale',
+        supplierName: 'Web Mayorista',
+        documentType: 'factura',
+        invoiceNumber: 'WEB-101',
+        invoiceTotalClp: 21001,
+        paymentStatus: 'pending',
+        shippingCostClp: 1001,
+        prorateShippingIntoCost: true,
+        items: [
+          {
+            productId: p1Id,
+            quantity: 10,
+            totalCostClp: 10000,
+            updateProductCost: true,
+            newSalePriceClp: 1450,
+            note: 'Vence 2027-06',
+          },
+          {
+            productId: p2Id,
+            quantity: 10,
+            totalCostClp: 10000,
+            updateProductCost: true,
+            note: 'Promo caja',
+          },
+        ],
+      },
+    });
+    assert.equal(batchRes.status, 201);
+    assert.equal(batchRes.json.totalCostClp, 20000);
+    assert.equal(batchRes.json.shippingTotalClp, 1001);
+    assert.equal(batchRes.json.grandTotalClp, 21001);
+
+    const shippingSum = batchRes.json.purchases.reduce(
+      (sum, row) => sum + row.shippingCostClp,
+      0
+    );
+    assert.equal(shippingSum, 1001);
+    assert.equal(batchRes.json.purchases[0].computedUnitCostClp, 1050); // round(10501 / 10)
+    assert.equal(batchRes.json.purchases[1].computedUnitCostClp, 1050); // round(10500 / 10)
+
+    const p1After = await apiJson(baseUrl, `/api/products/${p1Id}`);
+    assert.equal(p1After.json.product.salePriceClp, 1450);
+    assert.equal(p1After.json.product.costClp, 1050);
+    assert.equal(p1After.json.product.updatedByOperatorId, operatorId);
+
+    // Invoice summary & supplier overview report grandTotalClp accurately
+    const invRes = await apiJson(
+      baseUrl,
+      '/api/inventory/invoices?supplier=Web%20Mayorista'
+    );
+    assert.equal(invRes.status, 200);
+    const webInv = invRes.json.invoices.find((i) => i.invoiceNumber === 'WEB-101');
+    assert.ok(webInv);
+    assert.equal(webInv.linesTotalClp, 20000);
+    assert.equal(webInv.shippingTotalClp, 1001);
+    assert.equal(webInv.grandTotalClp, 21001);
+
+    // Bulk price update validations: reject duplicates (400) & rollback missing product (404)
+    const dupRes = await apiJson(baseUrl, '/api/products/bulk-prices', {
+      method: 'POST',
+      body: {
+        operatorId,
+        items: [
+          { productId: p1Id, salePriceClp: 1500 },
+          { productId: p1Id, salePriceClp: 1600 },
+        ],
+      },
+    });
+    assert.equal(dupRes.status, 400);
+
+    const missingRes = await apiJson(baseUrl, '/api/products/bulk-prices', {
+      method: 'POST',
+      body: {
+        operatorId,
+        items: [
+          { productId: p1Id, salePriceClp: 1990 },
+          { productId: 9999999, salePriceClp: 2000 },
+        ],
+      },
+    });
+    assert.equal(missingRes.status, 404);
+    const p1Unchanged = await apiJson(baseUrl, `/api/products/${p1Id}`);
+    assert.equal(p1Unchanged.json.product.salePriceClp, 1450);
+
+    // Missing operator rejected (400)
+    const noOpRes = await apiJson(baseUrl, '/api/products/bulk-prices', {
+      method: 'POST',
+      body: {
+        items: [{ productId: p1Id, salePriceClp: 1500 }],
+      },
+    });
+    assert.equal(noOpRes.status, 400);
+
+    // Valid atomic bulk update
+    const bulkRes = await apiJson(baseUrl, '/api/products/bulk-prices', {
+      method: 'POST',
+      body: {
+        operatorId,
+        items: [
+          { productId: p1Id, salePriceClp: 1550 },
+          { productId: p2Id, salePriceClp: 1600, costClp: 980 },
+        ],
+      },
+    });
+    assert.equal(bulkRes.status, 200);
+    assert.equal(bulkRes.json.updatedCount, 2);
+    assert.equal(
+      bulkRes.json.products.find((p) => p.id === p1Id).salePriceClp,
+      1550
+    );
+    const p2Bulk = bulkRes.json.products.find((p) => p.id === p2Id);
+    assert.equal(p2Bulk.salePriceClp, 1600);
+    assert.equal(p2Bulk.costClp, 980);
+  });
+
+  it('supports Calendario CRUD, weekly/monthly recurrence rollover (Jan 31 -> Feb 28), day notes, and bootstrap alert summary', async () => {
+    // Missing operator must be rejected (400)
+    const noOpRes = await apiJson(baseUrl, '/api/calendar/events', {
+      method: 'POST',
+      body: {
+        title: 'Sin operador',
+        eventDate: '2026-01-15',
+        eventType: 'store_task',
+      },
+    });
+    assert.equal(noOpRes.status, 400);
+
+    // Invalid time rejected (400)
+    const badTimeRes = await apiJson(baseUrl, '/api/calendar/events', {
+      method: 'POST',
+      body: {
+        operatorId,
+        title: 'Hora mala',
+        eventDate: '2026-01-15',
+        eventTime: '25:99',
+        eventType: 'store_task',
+      },
+    });
+    assert.equal(badTimeRes.status, 400);
+
+    // Create a monthly payment on Jan 31 -> completing rolls over to Feb 28 (non-leap year 2026)
+    const jan31Res = await apiJson(baseUrl, '/api/calendar/events', {
+      method: 'POST',
+      body: {
+        operatorId,
+        title: 'Pago arriendo local',
+        eventDate: '2026-01-31',
+        eventTime: '09:30',
+        eventType: 'payment_due',
+        priority: 'important',
+        amountClp: 250000,
+        recurrence: 'monthly',
+        notes: 'Transferir antes de mediodía',
+      },
+    });
+    assert.equal(jan31Res.status, 201);
+    const jan31Id = jan31Res.json.event.id;
+    assert.equal(jan31Res.json.event.amountClp, 250000);
+    assert.equal(jan31Res.json.event.recurrence, 'monthly');
+
+    const completeJan31 = await apiJson(
+      baseUrl,
+      `/api/calendar/events/${jan31Id}/status`,
+      {
+        method: 'PATCH',
+        body: { operatorId, status: 'completed', createNextOccurrence: true },
+      }
+    );
+    assert.equal(completeJan31.status, 200);
+    assert.equal(completeJan31.json.event.status, 'completed');
+    assert.ok(completeJan31.json.nextEvent, 'next monthly event should be created');
+    assert.equal(completeJan31.json.nextEvent.eventDate, '2026-02-28');
+    assert.equal(completeJan31.json.nextEvent.status, 'pending');
+    assert.equal(completeJan31.json.nextEvent.amountClp, 250000);
+
+    // Create a weekly supplier event and verify rollover (+7 days)
+    const weeklyRes = await apiJson(baseUrl, '/api/calendar/events', {
+      method: 'POST',
+      body: {
+        operatorId,
+        title: 'Camión Coca-Cola',
+        eventDate: '2026-03-04',
+        eventType: 'supplier_delivery',
+        supplierName: 'Coca-Cola',
+        recurrence: 'weekly',
+        recurrenceUntil: '2026-03-20',
+      },
+    });
+    assert.equal(weeklyRes.status, 201);
+    const weeklyId = weeklyRes.json.event.id;
+
+    const completeWeekly = await apiJson(
+      baseUrl,
+      `/api/calendar/events/${weeklyId}/status`,
+      {
+        method: 'PATCH',
+        body: { operatorId, status: 'completed' },
+      }
+    );
+    assert.equal(completeWeekly.status, 200);
+    assert.equal(completeWeekly.json.nextEvent.eventDate, '2026-03-11');
+
+    // Update the next weekly event title
+    const nextWeeklyId = completeWeekly.json.nextEvent.id;
+    const updateRes = await apiJson(
+      baseUrl,
+      `/api/calendar/events/${nextWeeklyId}`,
+      {
+        method: 'PUT',
+        body: {
+          operatorId,
+          title: 'Camión Coca-Cola (3 jabas)',
+          eventDate: '2026-03-11',
+          eventTime: '11:00',
+          eventType: 'supplier_delivery',
+          priority: 'important',
+          notes: 'Revisar envases vacíos',
+          amountClp: null,
+          supplierName: 'Coca-Cola',
+          fiadoCustomerId: null,
+          recurrence: 'weekly',
+          recurrenceUntil: '2026-03-20',
+        },
+      }
+    );
+    assert.equal(updateRes.status, 200);
+    assert.equal(updateRes.json.event.title, 'Camión Coca-Cola (3 jabas)');
+    assert.equal(updateRes.json.event.priority, 'important');
+
+    // Upsert and then clear a day note
+    const saveNote = await apiJson(
+      baseUrl,
+      '/api/calendar/day-notes/2026-03-11',
+      {
+        method: 'PUT',
+        body: { operatorId, content: 'Faltan monedas de $100.' },
+      }
+    );
+    assert.equal(saveNote.status, 200);
+    assert.equal(saveNote.json.note.content, 'Faltan monedas de $100.');
+
+    const monthRes = await apiJson(
+      baseUrl,
+      '/api/calendar/month?month=2026-03&includeActivity=true'
+    );
+    assert.equal(monthRes.status, 200);
+    assert.equal(monthRes.json.month, '2026-03');
+    assert.ok(monthRes.json.events.length >= 2);
+    assert.equal(monthRes.json.dayNotes.length, 1);
+    assert.equal(monthRes.json.dayNotes[0].noteDate, '2026-03-11');
+
+    const clearNote = await apiJson(
+      baseUrl,
+      '/api/calendar/day-notes/2026-03-11',
+      {
+        method: 'PUT',
+        body: { operatorId, content: '   ' },
+      }
+    );
+    assert.equal(clearNote.status, 200);
+    assert.equal(clearNote.json.note, null);
+
+    // Bootstrap exposes calendarAlert summary
+    const bootRes = await apiJson(baseUrl, '/api/bootstrap');
+    assert.equal(bootRes.status, 200);
+    assert.ok(bootRes.json.calendarAlert);
+    assert.equal(typeof bootRes.json.calendarAlert.totalAttentionCount, 'number');
+
+    // Delete cleans up event cleanly
+    const delRes = await apiJson(baseUrl, `/api/calendar/events/${nextWeeklyId}`, {
+      method: 'DELETE',
+      body: { operatorId },
+    });
+    assert.equal(delRes.status, 200);
+    assert.equal(delRes.json.deletedId, nextWeeklyId);
+  });
+
+  it('supports multi-supplier directory CRUD, atomic rename propagation, smart orders, order->invoice reception with dueDate, and calendar sync', async () => {
+    // 1. Create a new supplier profile
+    const createSup = await apiJson(baseUrl, '/api/suppliers', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Distribuidora Sur',
+        category: 'dairy_cold',
+        orderChannel: 'whatsapp',
+        contactName: 'Pedro',
+        phone: '+56 9 5555 1234',
+        orderDays: ['mon', 'thu'],
+        deliveryDays: ['tue', 'fri'],
+        minOrderClp: 50000,
+        paymentTerms: 'credit_15d',
+        defaultSourceType: 'wholesale',
+        isPinned: false,
+        notes: 'Pedir antes de las 13:00',
+      },
+    });
+    assert.equal(createSup.status, 201);
+    const supId = createSup.json.supplier.id;
+    assert.equal(createSup.json.supplier.minOrderClp, 50000);
+    assert.deepEqual(createSup.json.supplier.orderDays, ['mon', 'thu']);
+
+    // 2. Create a product linked to that supplier
+    const prodRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Leche Entera 1 L Test',
+        category: 'abarrotes',
+        pricingMode: 'unit',
+        salePriceClp: 1300,
+        costClp: 950,
+        supplierName: 'Distribuidora Sur',
+        defaultPackSize: 12,
+        minStockAmount: 10,
+        quickAccess: false,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(prodRes.status, 201);
+    const prodId = prodRes.json.product.id;
+
+    // 3. Rename supplier atomically and verify propagation to product
+    const renameSup = await apiJson(baseUrl, `/api/suppliers/${supId}`, {
+      method: 'PUT',
+      body: {
+        operatorId,
+        name: 'Distribuidora Austral',
+        category: 'dairy_cold',
+        orderChannel: 'whatsapp',
+        contactName: 'Pedro',
+        phone: '+56 9 5555 1234',
+        orderDays: ['mon', 'thu'],
+        deliveryDays: ['tue', 'fri'],
+        minOrderClp: 50000,
+        paymentTerms: 'credit_15d',
+        defaultSourceType: 'wholesale',
+        isPinned: true,
+        notes: 'Pedir antes de las 13:00',
+      },
+    });
+    assert.equal(renameSup.status, 200);
+    assert.equal(renameSup.json.renamedFrom, 'Distribuidora Sur');
+
+    const prodAfterRename = await apiJson(baseUrl, `/api/products/${prodId}`);
+    assert.equal(prodAfterRename.json.product.supplierName, 'Distribuidora Austral');
+
+    // 4. Smart order suggestions should flag low-stock product
+    const sugRes = await apiJson(
+      baseUrl,
+      '/api/supplier-orders/suggestions?supplier=Distribuidora%20Austral&targetDays=7'
+    );
+    assert.equal(sugRes.status, 200);
+    const lecheSug = sugRes.json.items.find((i) => i.productId === prodId);
+    assert.ok(lecheSug, 'Product should appear in suggestions');
+    assert.equal(lecheSug.needsRestock, true);
+    assert.equal(lecheSug.suggestedPacks, 1);
+
+    // 5. Create a sent supplier order expected on 2026-04-15
+    const ordRes = await apiJson(baseUrl, '/api/supplier-orders', {
+      method: 'POST',
+      body: {
+        operatorId,
+        supplierId: supId,
+        supplierName: 'Distribuidora Austral',
+        status: 'sent',
+        orderChannel: 'whatsapp',
+        expectedDeliveryDate: '2026-04-15',
+        notes: 'Dejar en bodega',
+        items: [
+          {
+            productId: prodId,
+            packsCount: 2,
+            unitsPerPack: 12,
+            requestedQuantity: 24,
+            requestedGrams: null,
+            estimatedUnitCostClp: 950,
+            estimatedLineTotalClp: 22800,
+            note: null,
+          },
+        ],
+      },
+    });
+    assert.equal(ordRes.status, 201);
+    const orderId = ordRes.json.order.id;
+    assert.equal(ordRes.json.order.status, 'sent');
+    assert.equal(ordRes.json.order.minOrderClpSnapshot, 50000);
+
+    // 6. Calendar month view surfaces expected delivery live
+    const calBefore = await apiJson(
+      baseUrl,
+      '/api/calendar/month?month=2026-04&includeActivity=false'
+    );
+    assert.equal(calBefore.status, 200);
+    assert.ok(
+      calBefore.json.expectedDeliveries.some((d) => d.orderId === orderId),
+      'Expected delivery should appear in calendar month'
+    );
+
+    // 7. Receive that order via POST /api/purchases/batch with dueDate -> marks order received atomically
+    const receiveRes = await apiJson(baseUrl, '/api/purchases/batch', {
+      method: 'POST',
+      body: {
+        operatorId,
+        sourceType: 'wholesale',
+        supplierName: 'Distribuidora Austral',
+        documentType: 'factura',
+        invoiceNumber: '900123',
+        paymentStatus: 'pending',
+        paymentMethod: 'credit',
+        dueDate: '2026-04-30',
+        sourceOrderId: orderId,
+        note: 'Llegó completo',
+        items: [
+          {
+            productId: prodId,
+            packs: 2,
+            unitsPerPack: 12,
+            packCostClp: 11400,
+            updateProductCost: true,
+          },
+        ],
+      },
+    });
+    assert.equal(receiveRes.status, 201);
+    assert.equal(receiveRes.json.dueDate, '2026-04-30');
+    assert.equal(receiveRes.json.sourceOrderId, orderId);
+
+    // Order is now 'received' and cannot be received twice (409)
+    const ordList = await apiJson(
+      baseUrl,
+      '/api/supplier-orders?status=received'
+    );
+    assert.ok(ordList.json.orders.some((o) => o.id === orderId));
+
+    const dupReceive = await apiJson(baseUrl, '/api/purchases/batch', {
+      method: 'POST',
+      body: {
+        operatorId,
+        sourceType: 'wholesale',
+        supplierName: 'Distribuidora Austral',
+        sourceOrderId: orderId,
+        items: [
+          { productId: prodId, packs: 1, unitsPerPack: 12, packCostClp: 11400 },
+        ],
+      },
+    });
+    assert.equal(dupReceive.status, 409);
+
+    // 8. Calendar month view surfaces the pending invoice due date live
+    const calAfter = await apiJson(
+      baseUrl,
+      '/api/calendar/month?month=2026-04&includeActivity=false'
+    );
+    assert.equal(calAfter.status, 200);
+    assert.ok(
+      calAfter.json.dueInvoices.some((inv) => inv.invoiceNumber === '900123'),
+      'Due invoice should appear in calendar month'
+    );
+    assert.equal(
+      calAfter.json.expectedDeliveries.some((d) => d.orderId === orderId),
+      false,
+      'Received order should no longer appear as pending delivery'
+    );
+  });
+
+  it('supports smart barcode lookup (case-insensitive & UPC-A/EAN-13) and audited barcode binding', async () => {
+    const createA = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Galleta Importada Test',
+        barcode: '012345678905', // 12-digit UPC-A
+        category: 'abarrotes',
+        pricingMode: 'unit',
+        salePriceClp: 1500,
+        costClp: 900,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(createA.status, 201);
+    const prodA = createA.json.product;
+
+    const createB = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Bebida Sin Codigo Test',
+        barcode: null,
+        category: 'bebidas',
+        pricingMode: 'unit',
+        salePriceClp: 1200,
+        costClp: 700,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(createB.status, 201);
+    const prodB = createB.json.product;
+
+    // 12-digit UPC-A found via 13-digit EAN-13 with leading zero
+    const byEan13 = await apiJson(
+      baseUrl,
+      '/api/products/barcode/0012345678905'
+    );
+    assert.equal(byEan13.status, 200);
+    assert.equal(byEan13.json.product.id, prodA.id);
+
+    // Bind alphanumeric barcode to product B
+    const missingOp = await apiJson(
+      baseUrl,
+      `/api/products/${prodB.id}/barcode`,
+      {
+        method: 'PATCH',
+        body: { barcode: 'SKU-AbC-99' },
+      }
+    );
+    assert.equal(missingOp.status, 400);
+
+    const bindB = await apiJson(
+      baseUrl,
+      `/api/products/${prodB.id}/barcode`,
+      {
+        method: 'PATCH',
+        body: { operatorId, barcode: 'SKU-AbC-99' },
+      }
+    );
+    assert.equal(bindB.status, 200);
+    assert.equal(bindB.json.product.barcode, 'SKU-AbC-99');
+    assert.equal(bindB.json.product.updatedByOperatorId, operatorId);
+
+    // Case-insensitive lookup works
+    const byLower = await apiJson(baseUrl, '/api/products/barcode/sku-abc-99');
+    assert.equal(byLower.status, 200);
+    assert.equal(byLower.json.product.id, prodB.id);
+
+    // Duplicate conflict rejected case-insensitively with 409
+    const dupConflict = await apiJson(
+      baseUrl,
+      `/api/products/${prodA.id}/barcode`,
+      {
+        method: 'PATCH',
+        body: { operatorId, barcode: 'sku-abc-99' },
+      }
+    );
+    assert.equal(dupConflict.status, 409);
+
+    // Clearing barcode with null succeeds
+    const clearB = await apiJson(
+      baseUrl,
+      `/api/products/${prodB.id}/barcode`,
+      {
+        method: 'PATCH',
+        body: { operatorId, barcode: null },
+      }
+    );
+    assert.equal(clearB.status, 200);
+    assert.equal(clearB.json.product.barcode, null);
+
+    // Now lookup returns 404
+    const notFound = await apiJson(baseUrl, '/api/products/barcode/SKU-AbC-99');
+    assert.equal(notFound.status, 404);
+  });
+
+  it('supports transfer/card/mixed payments, audited voids, cash movements, shift handovers, expiry alerts, and today pulse', async () => {
+    const todayIso = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Santiago',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+
+    // Create a perishable product expiring today
+    const prodRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Yogurt Frutilla Ops Test',
+        barcode: null,
+        category: 'abarrotes',
+        pricingMode: 'unit',
+        salePriceClp: 1000,
+        costClp: 600,
+        initialStockAmount: 10,
+        nextExpiryDate: todayIso,
+        expiryAlertDays: 5,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(prodRes.status, 201);
+    const prod = prodRes.json.product;
+    assert.equal(prod.nextExpiryDate, todayIso);
+    assert.equal(prod.expiryAlertDays, 5);
+
+    // Create fiado customer for mixed checkout + void test
+    const custRes = await apiJson(baseUrl, '/api/fiado/customers', {
+      method: 'POST',
+      body: {
+        operatorId,
+        name: 'Vecino Ops Mixto',
+        creditLimitClp: 5000,
+      },
+    });
+    assert.equal(custRes.status, 201);
+    const custId = custRes.json.customer.id;
+
+    // 1. Transfer checkout
+    const trfRes = await apiJson(baseUrl, '/api/sales/checkout', {
+      method: 'POST',
+      body: {
+        operatorId,
+        paymentMethod: 'transfer',
+        items: [{ productId: prod.id, quantity: 1 }],
+      },
+    });
+    assert.equal(trfRes.status, 201);
+    assert.equal(trfRes.json.sales[0].transferAmountClp, 1000);
+    assert.equal(trfRes.json.sales[0].cashAmountClp, 0);
+
+    // 2. Mixed checkout (cash $1000 + fiado $1000 = $2000)
+    const mixRes = await apiJson(baseUrl, '/api/sales/checkout', {
+      method: 'POST',
+      body: {
+        operatorId,
+        paymentMethod: 'mixed',
+        customerId: custId,
+        paymentBreakdown: { cashClp: 1000, fiadoClp: 1000 },
+        items: [{ productId: prod.id, quantity: 2 }],
+      },
+    });
+    assert.equal(mixRes.status, 201);
+    assert.equal(mixRes.json.sales[0].cashAmountClp, 1000);
+    assert.equal(mixRes.json.sales[0].fiadoAmountClp, 1000);
+    assert.equal(mixRes.json.customer.currentBalanceClp, 1000);
+    const mixCheckoutId = mixRes.json.sales[0].checkoutId;
+
+    // 3. Earlier test in this suite already closed today's cash register, so voiding a sale on
+    //    a closed business day MUST be blocked with 409 Conflict (preserving closed day integrity).
+    const closedDayVoid = await apiJson(baseUrl, '/api/sales/void', {
+      method: 'POST',
+      body: {
+        operatorId,
+        checkoutId: mixCheckoutId,
+        reason: 'Intento tras cierre',
+      },
+    });
+    assert.equal(closedDayVoid.status, 409);
+    assert.match(closedDayVoid.json.message, /caja cerrada/i);
+
+    // 4. Cash movements (sencillo in + expense cash + expense transfer)
+    const inRes = await apiJson(baseUrl, '/api/cash-movements', {
+      method: 'POST',
+      body: {
+        operatorId,
+        movementType: 'cash_in',
+        category: 'sencillo',
+        amountClp: 5000,
+        description: 'Sencillo monedas mañana',
+      },
+    });
+    assert.equal(inRes.status, 201);
+
+    const expCashRes = await apiJson(baseUrl, '/api/cash-movements', {
+      method: 'POST',
+      body: {
+        operatorId,
+        movementType: 'expense',
+        category: 'bolsas_insumos',
+        paymentMethod: 'cash',
+        amountClp: 2000,
+        description: 'Bolsas camiseta',
+      },
+    });
+    assert.equal(expCashRes.status, 201);
+
+    const expTrfRes = await apiJson(baseUrl, '/api/cash-movements', {
+      method: 'POST',
+      body: {
+        operatorId,
+        movementType: 'expense',
+        category: 'luz_agua_gas',
+        paymentMethod: 'transfer',
+        amountClp: 15000,
+        description: 'Cuenta de luz',
+      },
+    });
+    assert.equal(expTrfRes.status, 201);
+
+    // 5. Shift handover
+    const handRes = await apiJson(baseUrl, '/api/shift-handovers', {
+      method: 'POST',
+      body: {
+        operatorId,
+        openingCashClp: 0,
+        countedCashClp: 3000,
+        note: 'Cambio de turno mediodia',
+      },
+    });
+    assert.equal(handRes.status, 201);
+
+    // 6. Today Pulse reflects everything cleanly
+    const pulseRes = await apiJson(baseUrl, '/api/reports/today-pulse');
+    assert.equal(pulseRes.status, 200);
+    assert.ok(pulseRes.json.today.expensesTotalClp >= 17000);
+    assert.ok(
+      pulseRes.json.commitments.expiringProducts.some((p) => p.productId === prod.id)
+    );
+    assert.ok(pulseRes.json.today.latestHandover !== null);
+
+    // 7. Calendar month surfaces expiring perishable product
+    const calMonth = todayIso.slice(0, 7);
+    const calRes = await apiJson(
+      baseUrl,
+      `/api/calendar/month?month=${calMonth}&includeActivity=false`
+    );
+    assert.equal(calRes.status, 200);
+    assert.ok(
+      calRes.json.expiringProducts.some((p) => p.productId === prod.id),
+      'Expiring product should appear in calendar month'
+    );
+  });
+
+  it('supports dual-selling API endpoints, matchedAs barcode lookup, target=pack patch, PIN-protected pack price updates, and preserving omitted pack fields', async () => {
+    const dualRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Nescafé Cappuccino API',
+        barcode: '7802900888801',
+        packBarcode: '7802900888891',
+        packSalePriceClp: 3200,
+        packLabel: 'Caja',
+        category: 'abarrotes',
+        pricingMode: 'unit',
+        salePriceClp: 350,
+        costClp: 220,
+        defaultPackSize: 10,
+        initialStockAmount: 20,
+        quickAccess: false,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(dualRes.status, 201);
+    const dualProd = dualRes.json.product;
+    assert.equal(dualProd.packBarcode, '7802900888891');
+    assert.equal(dualProd.packSalePriceClp, 3200);
+    assert.equal(dualProd.packLabel, 'Caja');
+
+    // Barcode lookup distinguishes unit vs pack
+    const unitLookup = await apiJson(
+      baseUrl,
+      '/api/products/barcode/7802900888801'
+    );
+    assert.equal(unitLookup.status, 200);
+    assert.equal(unitLookup.json.matchedAs, 'unit');
+    assert.equal(unitLookup.json.product.id, dualProd.id);
+
+    const packLookup = await apiJson(
+      baseUrl,
+      '/api/products/barcode/7802900888891'
+    );
+    assert.equal(packLookup.status, 200);
+    assert.equal(packLookup.json.matchedAs, 'pack');
+    assert.equal(packLookup.json.product.id, dualProd.id);
+
+    // Changing packSalePriceClp without operatorId returns 401
+    const noPinPackPrice = await apiJson(
+      baseUrl,
+      `/api/products/${dualProd.id}`,
+      {
+        method: 'PUT',
+        body: {
+          name: dualProd.name,
+          barcode: dualProd.barcode,
+          packSalePriceClp: 3400,
+          category: dualProd.category,
+          pricingMode: 'unit',
+          salePriceClp: 350,
+          costClp: 220,
+          defaultPackSize: 10,
+          active: true,
+        },
+      }
+    );
+    assert.equal(noPinPackPrice.status, 401);
+
+    // Omitting pack fields on PUT preserves them
+    const omitPackRes = await apiJson(
+      baseUrl,
+      `/api/products/${dualProd.id}`,
+      {
+        method: 'PUT',
+        body: {
+          name: 'Nescafé Cappuccino API Editado',
+          barcode: dualProd.barcode,
+          category: dualProd.category,
+          pricingMode: 'unit',
+          salePriceClp: 350,
+          costClp: 220,
+          defaultPackSize: 10,
+          active: true,
+        },
+      }
+    );
+    assert.equal(omitPackRes.status, 200);
+    assert.equal(omitPackRes.json.product.packBarcode, '7802900888891');
+    assert.equal(omitPackRes.json.product.packSalePriceClp, 3200);
+    assert.equal(omitPackRes.json.product.packLabel, 'Caja');
+
+    // PATCH barcode with target='pack' rejects same-product unit barcode (400)
+    const selfConflictPatch = await apiJson(
+      baseUrl,
+      `/api/products/${dualProd.id}/barcode`,
+      {
+        method: 'PATCH',
+        body: {
+          operatorId,
+          barcode: dualProd.barcode,
+          target: 'pack',
+        },
+      }
+    );
+    assert.equal(selfConflictPatch.status, 400);
+
+    // PATCH barcode with target='pack' rejects another product's barcode (409)
+    const otherProdRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Otro Producto Dual API',
+        barcode: '7802900888777',
+        category: 'abarrotes',
+        pricingMode: 'unit',
+        salePriceClp: 500,
+        costClp: 300,
+        quickAccess: false,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(otherProdRes.status, 201);
+    const crossConflictPatch = await apiJson(
+      baseUrl,
+      `/api/products/${dualProd.id}/barcode`,
+      {
+        method: 'PATCH',
+        body: {
+          operatorId,
+          barcode: otherProdRes.json.product.barcode,
+          target: 'pack',
+        },
+      }
+    );
+    assert.equal(crossConflictPatch.status, 409);
+
+    // PATCH barcode with target='pack' updates and clears cleanly
+    const updatePackBarcode = await apiJson(
+      baseUrl,
+      `/api/products/${dualProd.id}/barcode`,
+      {
+        method: 'PATCH',
+        body: {
+          operatorId,
+          barcode: '7802900888899',
+          target: 'pack',
+        },
+      }
+    );
+    assert.equal(updatePackBarcode.status, 200);
+    assert.equal(updatePackBarcode.json.product.packBarcode, '7802900888899');
+
+    const clearPackBarcode = await apiJson(
+      baseUrl,
+      `/api/products/${dualProd.id}/barcode`,
+      {
+        method: 'PATCH',
+        body: {
+          operatorId,
+          barcode: null,
+          target: 'pack',
+        },
+      }
+    );
+    assert.equal(clearPackBarcode.status, 200);
+    assert.equal(clearPackBarcode.json.product.packBarcode, null);
+  });
+
+  it('supports Feria batch purchases with prorated shipping and mixed produce + grocery checkouts', async () => {
+    const tomateRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Tomates Feria API',
+        category: 'verduras',
+        pricingMode: 'weight_g',
+        salePriceClp: 1500,
+        costClp: 900,
+        supplierName: 'Feria / Lo Valledor',
+        quickAccess: true,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(tomateRes.status, 201);
+    const tomateId = tomateRes.json.product.id;
+
+    const paltaRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Paltas Feria API',
+        category: 'frutas',
+        pricingMode: 'weight_g',
+        salePriceClp: 3800,
+        costClp: 2400,
+        supplierName: 'Feria / Lo Valledor',
+        quickAccess: true,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(paltaRes.status, 201);
+    const paltaId = paltaRes.json.product.id;
+
+    const lechugaRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Lechuga Feria API',
+        category: 'verduras',
+        pricingMode: 'unit',
+        salePriceClp: 1000,
+        costClp: 500,
+        supplierName: 'Feria / Lo Valledor',
+        quickAccess: true,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(lechugaRes.status, 201);
+    const lechugaId = lechugaRes.json.product.id;
+
+    const cilantroRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Cilantro Feria API',
+        category: 'verduras',
+        pricingMode: 'bundle',
+        salePriceClp: 600,
+        costClp: 250,
+        supplierName: 'Feria / Lo Valledor',
+        quickAccess: true,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(cilantroRes.status, 201);
+    const cilantroId = cilantroRes.json.product.id;
+
+    // 1. Atomic Feria batch purchase mixing weight_g + unit + bundle with prorated shipping
+    const feriaBatch = await apiJson(baseUrl, '/api/purchases/batch', {
+      method: 'POST',
+      body: {
+        operatorId,
+        sourceType: 'feria',
+        supplierName: 'Feria / Lo Valledor',
+        documentType: 'none',
+        paymentStatus: 'paid',
+        paymentMethod: 'cash',
+        updateProductCost: true,
+        shippingCostClp: 4000,
+        prorateShippingIntoCost: true,
+        note: 'Lo Valledor martes',
+        items: [
+          {
+            productId: tomateId,
+            grams: 20000,
+            totalCostClp: 18000,
+            updateProductCost: true,
+            newSalePriceClp: 1800,
+          },
+          {
+            productId: lechugaId,
+            quantity: 20,
+            totalCostClp: 12000,
+            updateProductCost: true,
+            newSalePriceClp: 1200,
+          },
+          {
+            productId: cilantroId,
+            quantity: 10,
+            totalCostClp: 3000,
+            updateProductCost: true,
+            newSalePriceClp: 700,
+          },
+        ],
+      },
+    });
+    assert.equal(feriaBatch.status, 201);
+    assert.equal(feriaBatch.json.itemCount, 3);
+    assert.equal(feriaBatch.json.shippingTotalClp, 4000);
+    assert.equal(feriaBatch.json.grandTotalClp, 37000);
+
+    const tomateAfter = feriaBatch.json.updatedProducts.find(
+      (p) => p.id === tomateId
+    );
+    const lechugaAfter = feriaBatch.json.updatedProducts.find(
+      (p) => p.id === lechugaId
+    );
+    const cilantroAfter = feriaBatch.json.updatedProducts.find(
+      (p) => p.id === cilantroId
+    );
+    assert.equal(tomateAfter.stockAmount, 20000);
+    assert.equal(tomateAfter.salePriceClp, 1800);
+    assert.ok(tomateAfter.costClp > 900); // includes prorated shipping
+    assert.equal(lechugaAfter.stockAmount, 20);
+    assert.equal(lechugaAfter.salePriceClp, 1200);
+    assert.equal(cilantroAfter.stockAmount, 10);
+    assert.equal(cilantroAfter.salePriceClp, 700);
+
+    // 2. Single atomic checkout mixing barcoded grocery + pan + weighted (grams) + weighted (reverse_clp) + unit produce + bundle produce + quick produce misc
+    const groceryRes = await apiJson(baseUrl, '/api/products', {
+      method: 'POST',
+      body: {
+        name: 'Fideos Feria Test 400g',
+        barcode: '7809998887771',
+        category: 'abarrotes',
+        pricingMode: 'unit',
+        salePriceClp: 1100,
+        costClp: 750,
+        initialStockAmount: 5,
+        active: true,
+        operatorId,
+      },
+    });
+    assert.equal(groceryRes.status, 201);
+    const groceryId = groceryRes.json.product.id;
+
+    const mixedCheckout = await apiJson(baseUrl, '/api/sales/checkout', {
+      method: 'POST',
+      body: {
+        operatorId,
+        paymentMethod: 'cash',
+        items: [
+          { productId: groceryId, quantity: 2 }, // $2.200
+          { productId: tomateId, grams: 640 }, // 640g * 1800/1000 = 1152 -> $1.150 (Ley de Redondeo)
+          { productId: paltaId, requestedClp: 2000 }, // exact $2.000, inferred grams = round(2000*1000/3800) = 526g
+          { productId: lechugaId, quantity: 1 }, // $1.200
+          { productId: cilantroId, quantity: 2 }, // $1.400
+          {
+            isMisc: true,
+            amountClp: 850,
+            miscDescription: 'Verduras / Frutas (balanza)',
+          }, // $850
+        ],
+      },
+    });
+    assert.equal(mixedCheckout.status, 201);
+    assert.equal(mixedCheckout.json.itemCount, 6);
+    assert.equal(
+      mixedCheckout.json.totalClp,
+      2200 + 1150 + 2000 + 1200 + 1400 + 850
+    );
+
+    const stockById = new Map(
+      mixedCheckout.json.updatedProductStocks.map((s) => [
+        s.productId,
+        s.stockAmount,
+      ])
+    );
+    assert.equal(stockById.get(groceryId), 3);
+    assert.equal(stockById.get(tomateId), 19360);
+    assert.equal(stockById.get(paltaId), -526);
+    assert.equal(stockById.get(lechugaId), 19);
+    assert.equal(stockById.get(cilantroId), 8);
+
+    // 3. Physical balance exact_scale checkout: sends BOTH exact grams (640g) AND exact CLP ($1.100)
+    const exactScaleRes = await apiJson(baseUrl, '/api/sales/checkout', {
+      method: 'POST',
+      body: {
+        operatorId,
+        paymentMethod: 'cash',
+        items: [
+          {
+            productId: tomateId,
+            grams: 640,
+            requestedClp: 1100,
+          },
+        ],
+      },
+    });
+    assert.equal(exactScaleRes.status, 201);
+    assert.equal(exactScaleRes.json.sales[0].grams, 640);
+    assert.equal(exactScaleRes.json.sales[0].totalClp, 1100);
+    assert.equal(exactScaleRes.json.updatedProductStocks[0].stockAmount, 18720);
+
+    // 4. Combining quantity + grams must still be rejected with 400
+    const badComboRes = await apiJson(baseUrl, '/api/sales/checkout', {
+      method: 'POST',
+      body: {
+        operatorId,
+        paymentMethod: 'cash',
+        items: [{ productId: tomateId, quantity: 1, grams: 500 }],
+      },
+    });
+    assert.equal(badComboRes.status, 400);
   });
 
   it('returns clean HTTP 413 JSON for oversized payloads without resetting the socket', async () => {

@@ -1,8 +1,11 @@
-import { lazy, Suspense, useState } from 'react';
-import type { Operator } from '../types/domain';
+import { lazy, Suspense, useRef, useState } from 'react';
+import type { ActiveTab } from '../App';
+import type { Operator, Product } from '../types/domain';
+import { useSlidingIndicator } from '../utils/motion';
 import { CashClosePanel } from './CashClosePanel';
+import { TodayPulsePanel } from './TodayPulsePanel';
 
-type ReportsSubTab = 'cash_close' | 'analytics' | 'backups' | 'settings';
+type ReportsSubTab = 'pulse' | 'cash_close' | 'analytics' | 'backups' | 'settings';
 
 const loadAnalyticsPanel = () =>
   import('./AnalyticsPanel').then((mod) => ({ default: mod.AnalyticsPanel }));
@@ -25,11 +28,15 @@ function prefetchPanel(
 }
 
 interface ReportsViewProps {
+  products: Product[];
+  operators?: Operator[];
   activeOperator: Operator | null;
+  onNavigateTab?: (tab: ActiveTab) => void;
   onPrepareRestockOrder?: (
     supplierName: string | null,
     productIds: number[]
   ) => void;
+  onAdjustProductPrice?: (productName: string) => void;
   onRequestOperatorPin: (reason?: string) => void;
   onOperatorsChanged: () => Promise<void>;
   storeBgEnabled: boolean;
@@ -38,32 +45,54 @@ interface ReportsViewProps {
 }
 
 export function ReportsView({
+  products,
+  operators = [],
   activeOperator,
+  onNavigateTab,
   onPrepareRestockOrder,
+  onAdjustProductPrice,
   onRequestOperatorPin,
   onOperatorsChanged,
   storeBgEnabled,
   storeBgAvailable,
   onToggleStoreBg,
 }: ReportsViewProps) {
-  const [subTab, setSubTab] = useState<ReportsSubTab>('cash_close');
+  const [subTab, setSubTab] = useState<ReportsSubTab>('pulse');
+  const subtabsRef = useRef<HTMLDivElement | null>(null);
+
+  useSlidingIndicator(subtabsRef, '.subtab-btn--active', [subTab], {
+    axis: 'x',
+  });
 
   return (
-    <section className="sheet" aria-label="Caja y reportes">
+    <section className="sheet" aria-label="Caja y ajustes">
       <div className="sheet-header">
         <div>
-          <h2 className="panel-heading">Caja y reportes</h2>
+          <h2 className="panel-heading">Caja y Negocio</h2>
           <p className="panel-subtitle">
-            Arqueo diario de efectivo, analítica del almacén, respaldos locales
-            y configuración de operadores.
+            Entienda cómo va su almacén hoy, registre caja chica o relevos de
+            turno, cierre su caja y guarde respaldos.
           </p>
         </div>
 
         <div
+          ref={subtabsRef}
           className="inventory-subtabs"
           role="tablist"
-          aria-label="Secciones de caja y reportes"
+          aria-label="Secciones de caja y ajustes"
         >
+          <span className="sliding-indicator" aria-hidden="true" />
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'pulse'}
+            className={`subtab-btn ${
+              subTab === 'pulse' ? 'subtab-btn--active' : ''
+            }`}
+            onClick={() => setSubTab('pulse')}
+          >
+            Pulso de hoy
+          </button>
           <button
             type="button"
             role="tab"
@@ -73,7 +102,7 @@ export function ReportsView({
             }`}
             onClick={() => setSubTab('cash_close')}
           >
-            Arqueo de caja
+            Caja y cierre
           </button>
           <button
             type="button"
@@ -86,7 +115,7 @@ export function ReportsView({
             onFocus={() => prefetchPanel(loadAnalyticsPanel, 'analytics')}
             onClick={() => setSubTab('analytics')}
           >
-            Analítica
+            Resumen del negocio
           </button>
           <button
             type="button"
@@ -99,7 +128,7 @@ export function ReportsView({
             onFocus={() => prefetchPanel(loadBackupsPanel, 'backups')}
             onClick={() => setSubTab('backups')}
           >
-            Respaldos
+            Copias de seguridad
           </button>
           <button
             type="button"
@@ -117,8 +146,16 @@ export function ReportsView({
         </div>
       </div>
 
-      {subTab === 'cash_close' ? (
+      {subTab === 'pulse' ? (
+        <TodayPulsePanel
+          onOpenCashClose={() => setSubTab('cash_close')}
+          onOpenCalendar={() => onNavigateTab?.('calendar')}
+          onPrepareRestockOrder={onPrepareRestockOrder}
+          onAdjustProductPrice={onAdjustProductPrice}
+        />
+      ) : subTab === 'cash_close' ? (
         <CashClosePanel
+          operators={operators}
           activeOperator={activeOperator}
           onOpenBackups={() => setSubTab('backups')}
           onRequestOperatorPin={onRequestOperatorPin}
@@ -132,7 +169,10 @@ export function ReportsView({
           }
         >
           {subTab === 'analytics' ? (
-            <AnalyticsPanel onPrepareRestockOrder={onPrepareRestockOrder} />
+            <AnalyticsPanel
+              onPrepareRestockOrder={onPrepareRestockOrder}
+              onAdjustProductPrice={onAdjustProductPrice}
+            />
           ) : subTab === 'backups' ? (
             <BackupsPanel
               activeOperator={activeOperator}
@@ -140,6 +180,7 @@ export function ReportsView({
             />
           ) : (
             <SettingsPanel
+              products={products}
               activeOperator={activeOperator}
               onRequestOperatorPin={onRequestOperatorPin}
               onOperatorsChanged={onOperatorsChanged}

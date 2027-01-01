@@ -10,7 +10,10 @@ import {
 } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { HttpError } from '../utils/http.js';
-import { formatStoreBackupTimestamp } from '../utils/validation.js';
+import {
+  formatStoreBackupTimestamp,
+  STORE_TIME_ZONE,
+} from '../utils/validation.js';
 import { buildZipArchive } from '../utils/zip.js';
 import { assertActiveOperator } from './operators.js';
 
@@ -18,6 +21,15 @@ const MANUAL_BACKUP_FILENAME_PATTERN = /^store-\d{8}-\d{6}(?:-\d+)?\.db$/;
 const AUTO_BACKUP_FILENAME_PATTERN = /^auto-store-\d{8}\.db$/;
 const PRODUCT_IMAGE_FILENAME_PATTERN =
   /^prod-\d+-[a-f0-9]{16}\.(?:jpg|png|webp)$/;
+const STORE_LOGO_FILENAME_PATTERN =
+  /^store-logo-[a-f0-9]{16}\.(?:jpg|png|webp)$/;
+
+function isBackupMediaFilename(filename) {
+  return (
+    PRODUCT_IMAGE_FILENAME_PATTERN.test(filename) ||
+    STORE_LOGO_FILENAME_PATTERN.test(filename)
+  );
+}
 const MAX_SAME_SECOND_ATTEMPTS = 100;
 const MAX_AUTO_DAILY_BACKUPS = 14;
 
@@ -92,6 +104,14 @@ export function createDatabaseBackup(
   try {
     db.prepare('VACUUM INTO ?').run(targetPath);
   } catch (error) {
+    try {
+      rmSync(targetPath, { force: true });
+    } catch (cleanupError) {
+      console.warn(
+        `[backups] Could not remove partial backup file "${filename}":`,
+        cleanupError
+      );
+    }
     console.error('[backups] VACUUM INTO failed:', error);
     throw new HttpError(
       500,
@@ -136,7 +156,19 @@ export function ensureDailyAutoBackup(
     const targetPath = resolveSafeChildPath(backupsDir, filename);
     let created = false;
     if (!existsSync(targetPath)) {
-      db.prepare('VACUUM INTO ?').run(targetPath);
+      try {
+        db.prepare('VACUUM INTO ?').run(targetPath);
+      } catch (vacuumError) {
+        try {
+          rmSync(targetPath, { force: true });
+        } catch (cleanupError) {
+          console.warn(
+            `[backups] Could not remove partial automatic backup "${filename}":`,
+            cleanupError
+          );
+        }
+        throw vacuumError;
+      }
       created = true;
       const stats = statSync(targetPath);
       console.log(
@@ -203,17 +235,18 @@ export function createFullBackupZipArchive(
     if (productImagesDir && existsSync(productImagesDir)) {
       const dirEntries = readdirSync(productImagesDir, { withFileTypes: true });
       for (const entry of dirEntries) {
-        if (
-          !entry.isFile() ||
-          !PRODUCT_IMAGE_FILENAME_PATTERN.test(entry.name)
-        ) {
+        if (!entry.isFile() || !isBackupMediaFilename(entry.name)) {
           continue;
         }
         const imagePath = resolveSafeChildPath(productImagesDir, entry.name);
         let stats;
         try {
           stats = lstatSync(imagePath);
-        } catch {
+        } catch (statError) {
+          console.warn(
+            `[backups] Skipping unreadable media file "${entry.name}" during ZIP export:`,
+            statError
+          );
           continue;
         }
         if (stats.isSymbolicLink() || !stats.isFile()) {
@@ -230,10 +263,16 @@ export function createFullBackupZipArchive(
       }
     }
 
+    const localGenerationDate = new Intl.DateTimeFormat('es-CL', {
+      timeZone: STORE_TIME_ZONE,
+      dateStyle: 'short',
+      timeStyle: 'medium',
+    }).format(referenceDate);
+
     const readmeLines = [
       'ALMACEN DON PEPE - RESPALDO COMPLETO LOCAL',
       '==========================================',
-      `Fecha generacion: ${referenceDate.toISOString()}`,
+      `Fecha generacion: ${localGenerationDate} (${STORE_TIME_ZONE})`,
       `Generado por: ${operator.name}`,
       `Base de datos: store.db (${dbBuffer.byteLength} bytes)`,
       `Fotos de productos incluidas: ${imageCount} (${imagesTotalBytes} bytes)`,
@@ -294,7 +333,11 @@ export function getStorageHealthStats(
   let dbSizeBytes = 0;
   try {
     if (dbPath && existsSync(dbPath)) {
-      dbSizeBytes = Number(statSync(dbPath).size);
+      dbSizeBytes += Number(statSync(dbPath).size);
+    }
+    const walPath = dbPath ? `${dbPath}-wal` : '';
+    if (walPath && existsSync(walPath)) {
+      dbSizeBytes += Number(statSync(walPath).size);
     }
   } catch (error) {
     console.warn('[backups] Could not stat main DB file:', error);
@@ -305,7 +348,9 @@ export function getStorageHealthStats(
       `
       SELECT image_filename
       FROM products
-      WHERE image_filename IS NOT NULL AND length(trim(image_filename)) > 0
+      WHERE deleted_at IS NULL
+        AND image_filename IS NOT NULL
+        AND length(trim(image_filename)) > 0
       `
     )
     .all();
@@ -322,10 +367,7 @@ export function getStorageHealthStats(
   if (productImagesDir && existsSync(productImagesDir)) {
     const dirEntries = readdirSync(productImagesDir, { withFileTypes: true });
     for (const entry of dirEntries) {
-      if (
-        !entry.isFile() ||
-        !PRODUCT_IMAGE_FILENAME_PATTERN.test(entry.name)
-      ) {
+      if (!entry.isFile() || !PRODUCT_IMAGE_FILENAME_PATTERN.test(entry.name)) {
         continue;
       }
       try {
@@ -337,8 +379,11 @@ export function getStorageHealthStats(
         productImagesCount += 1;
         productImagesTotalBytes += Number(stats.size);
         presentFiles.add(entry.name);
-      } catch {
-        // Skip transient unreadable entries
+      } catch (statError) {
+        console.warn(
+          `[backups] Could not inspect product image "${entry.name}" for storage stats:`,
+          statError
+        );
       }
     }
   }

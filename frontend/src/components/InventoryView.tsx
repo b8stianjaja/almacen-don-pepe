@@ -1,6 +1,8 @@
 import {
   type FormEvent,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useDeferredValue,
   useEffect,
@@ -12,9 +14,7 @@ import type { ActiveTab, PendingInventoryDraft } from '../App';
 import {
   adjustStock,
   createMerma,
-  createPurchase,
   fetchMermaEntries,
-  fetchPurchases,
   fetchStockAdjustments,
 } from '../api/inventory';
 import type {
@@ -25,17 +25,11 @@ import type {
   MermaRecord,
   Operator,
   Product,
-  ProductCategory,
-  PurchaseRecord,
-  PurchaseSourceType,
   StockAdjustmentRecord,
 } from '../types/domain';
 import {
   buildProductSearchHaystack,
-  calculateComputedUnitCostClp,
   calculateMermaLossClp,
-  CATEGORY_FILTER_OPTIONS,
-  CATEGORY_LABELS,
   type CategoryFilterOption,
   collectDistinctSuppliers,
   compareEsCl,
@@ -44,9 +38,10 @@ import {
   formatGrams,
   formatGramsAsKgInput,
   formatPriceWithUnit,
-  formatSignedClp,
   formatSignedStockDelta,
   formatStockAmount,
+  getCategoryFilterOptions,
+  getCategoryLabel,
   getEffectiveMinStockAmount,
   getStockStatus,
   isWeightedMode,
@@ -55,10 +50,38 @@ import {
   normalizeSearchText,
   parseDigitsToInt,
   parseWeightInputToGrams,
-  PRICING_UNIT_SHORT,
-  PURCHASE_SOURCE_LABELS,
 } from '../utils/format';
-import { BatchPurchasePanel } from './BatchPurchasePanel';
+import { useSlidingIndicator } from '../utils/motion';
+import {
+  type BatchInitialDraftItem,
+  BatchPurchasePanel,
+} from './BatchPurchasePanel';
+import { ProductDetailModal } from './ProductDetailModal';
+const BreadPricingModal = lazy(() =>
+  import('./BreadPricingModal').then((mod) => ({
+    default: mod.BreadPricingModal,
+  }))
+);
+const FeriaPricingModal = lazy(() =>
+  import('./FeriaPricingModal').then((mod) => ({
+    default: mod.FeriaPricingModal,
+  }))
+);
+const ReturnablesPanel = lazy(() =>
+  import('./ReturnablesPanel').then((mod) => ({
+    default: mod.ReturnablesPanel,
+  }))
+);
+const SuppliersHubPanel = lazy(() =>
+  import('./SuppliersHubPanel').then((mod) => ({
+    default: mod.SuppliersHubPanel,
+  }))
+);
+const SupplierOrderBuilderPanel = lazy(() =>
+  import('./SupplierOrderBuilderPanel').then((mod) => ({
+    default: mod.SupplierOrderBuilderPanel,
+  }))
+);
 import { useAppConfig } from '../context/AppConfigContext';
 import { ConfirmModal } from './ConfirmModal';
 import { EmptyState } from './EmptyState';
@@ -67,33 +90,44 @@ import { OperatorGateBanner } from './OperatorGateBanner';
 import { ProductImageFrame } from './ProductImageFrame';
 import { StockAdjustmentModal } from './StockAdjustmentModal';
 import { SupplierFilterBar } from './SupplierFilterBar';
+import {
+  buildBarcodeLookupMap,
+  findProductByBarcode,
+} from '../utils/barcode';
+import { playScannerTone } from '../utils/scannerAudio';
+import { useBarcodeScanner } from '../utils/useBarcodeScanner';
 import { useToast } from './ToastContext';
 
 interface InventoryViewProps {
   products: Product[];
   isLoadingProducts: boolean;
   activeOperator: Operator | null;
+  isActiveTab?: boolean;
   pendingDraft?: PendingInventoryDraft | null;
   onConsumePendingDraft?: () => void;
+  onDraftCountChange?: (count: number) => void;
   onRequestOperatorPin: (reason?: string) => void;
   onProductUpdated?: (product: Product) => void;
   onProductsBatchUpdated?: (products: Product[]) => void;
   onProductsChanged: () => Promise<void>;
+  onCreateProductFromInventory?: (draft: {
+    barcode?: string;
+    name?: string;
+    supplierName?: string;
+  }) => void;
   onNavigateTab: (tab: ActiveTab) => void;
 }
 
-type InventorySubTab = 'purchases' | 'merma' | 'stock';
-type PurchaseEntryMode = 'batch' | 'single';
+type InventorySubTab =
+  | 'suppliers'
+  | 'orders'
+  | 'invoice'
+  | 'stock'
+  | 'returnables';
 type WeightInputUnit = 'kg' | 'g';
 type StockFilter = 'all' | 'attention' | 'negative' | 'empty' | 'low';
 type CategoryFilter = CategoryFilterOption;
 type SupplierFilter = string; // 'all' | '__none__' | normalized supplier key
-
-const PURCHASE_SOURCE_OPTIONS: PurchaseSourceType[] = [
-  'feria',
-  'wholesale',
-  'panaderia',
-];
 
 const MERMA_REASON_OPTIONS: MermaReason[] = [
   'podrido',
@@ -103,16 +137,6 @@ const MERMA_REASON_OPTIONS: MermaReason[] = [
 ];
 
 const HISTORY_FETCH_LIMIT = 30;
-
-function defaultSourceForCategory(category: ProductCategory): PurchaseSourceType {
-  if (category === 'verduras' || category === 'frutas') {
-    return 'feria';
-  }
-  if (category === 'pan') {
-    return 'panaderia';
-  }
-  return 'wholesale';
-}
 
 interface ProductPickerFieldProps {
   id: string;
@@ -171,7 +195,7 @@ const ProductPickerField = memo(function ProductPickerField({
                   </span>
                 )}
                 <span className="cell-subtext">
-                  {CATEGORY_LABELS[selectedProduct.category]}
+                  {getCategoryLabel(selectedProduct.category)}
                   {selectedProduct.supplierName
                     ? ` · ${selectedProduct.supplierName}`
                     : ''}
@@ -312,7 +336,7 @@ const ProductPickerField = memo(function ProductPickerField({
                         </span>
                       )}
                       <span className="cell-subtext">
-                        {CATEGORY_LABELS[product.category]}
+                        {getCategoryLabel(product.category)}
                         {product.supplierName ? ` · ${product.supplierName}` : ''}
                         {product.barcode ? ` · Cód. ${product.barcode}` : ''}
                       </span>
@@ -344,104 +368,6 @@ const ProductPickerField = memo(function ProductPickerField({
               código para filtrar más rápido.
             </p>
           )}
-        </div>
-      )}
-    </div>
-  );
-});
-
-const PurchasesHistorySection = memo(function PurchasesHistorySection({
-  isLoadingHistory,
-  purchases,
-}: {
-  isLoadingHistory: boolean;
-  purchases: PurchaseRecord[];
-}) {
-  return (
-    <div className="sheet-band sheet-band--flush">
-      <div className="sheet-header sheet-header--compact">
-        <h3 className="panel-heading">Últimas compras registradas</h3>
-      </div>
-      {isLoadingHistory ? (
-        <div className="sheet-band sheet-band--compact">
-          <p className="empty-inline">Cargando historial de compras…</p>
-        </div>
-      ) : purchases.length === 0 ? (
-        <div className="sheet-band sheet-band--compact">
-          <EmptyState
-            icon={<BoxIcon size={20} />}
-            title="Aún no hay compras registradas"
-            description="Cada compra que anotes arriba actualizará el stock y quedará aquí para comparar precios de feria y proveedores."
-            compact
-          />
-        </div>
-      ) : (
-        <div className="table-flush">
-          <table className="catalog-table">
-            <thead>
-              <tr>
-                <th>Fecha</th>
-                <th>Producto</th>
-                <th>Origen / Proveedor</th>
-                <th className="col-num">Cantidad</th>
-                <th className="col-num">Total pagado</th>
-                <th className="col-num">Costo calculado</th>
-                <th>Operador</th>
-              </tr>
-            </thead>
-            <tbody>
-              {purchases.map((item) => (
-                <tr key={item.id}>
-                  <td className="ledger-date-cell">
-                    {formatChileShortDateTime(item.purchasedAt)}
-                  </td>
-                  <td>
-                    <div className="cell-product-name">
-                      <strong>{item.productName}</strong>
-                      {item.note && (
-                        <span className="cell-subtext">{item.note}</span>
-                      )}
-                    </div>
-                  </td>
-                  <td>
-                    <div className="cell-product-name">
-                      <span className="pill pill--info">
-                        {PURCHASE_SOURCE_LABELS[item.sourceType]}
-                      </span>
-                      {item.supplierName && (
-                        <span className="cell-subtext">
-                          {item.supplierName}
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="col-num">
-                    {formatStockAmount(
-                      item.grams ?? item.quantity ?? 0,
-                      item.pricingMode
-                    )}
-                  </td>
-                  <td className="col-num price-strong">
-                    {formatClp(item.totalCostClp)}
-                  </td>
-                  <td className="col-num">
-                    <div>
-                      <strong>
-                        {formatPriceWithUnit(
-                          item.computedUnitCostClp,
-                          item.pricingMode
-                        )}
-                      </strong>
-                      {item.costUpdated && (
-                        <div className="cell-subtext">Costo actualizado</div>
-                      )}
-                    </div>
-                  </td>
-                  <td>{item.operatorName}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
         </div>
       )}
     </div>
@@ -619,27 +545,33 @@ export function InventoryView({
   products,
   isLoadingProducts,
   activeOperator,
+  isActiveTab = true,
   pendingDraft = null,
   onConsumePendingDraft,
+  onDraftCountChange,
   onRequestOperatorPin,
   onProductUpdated,
   onProductsBatchUpdated,
   onProductsChanged,
+  onCreateProductFromInventory,
   onNavigateTab,
 }: InventoryViewProps) {
   const { config: storeConfig } = useAppConfig();
-  const { toastSuccess } = useToast();
+  const { toastSuccess, toastWarning } = useToast();
   const [subTab, setSubTab] = useState<InventorySubTab>(
-    pendingDraft?.mode === 'batch' ? 'purchases' : 'stock'
+    pendingDraft?.targetSubTab ??
+      (pendingDraft?.mode === 'batch' ? 'invoice' : 'suppliers')
   );
-  const [purchaseEntryMode, setPurchaseEntryMode] =
-    useState<PurchaseEntryMode>(
-      pendingDraft?.mode === 'batch' ? 'batch' : 'single'
-    );
   const [batchDraftCount, setBatchDraftCount] = useState(0);
+  const [showMermaForm, setShowMermaForm] = useState(false);
+  const [suppliersRefreshToken, setSuppliersRefreshToken] = useState(0);
+  const [localDraft, setLocalDraft] = useState<PendingInventoryDraft | null>(
+    null
+  );
+  const localDraftSeqRef = useRef(10000);
+  const subtabsRef = useRef<HTMLDivElement | null>(null);
 
   // History lists
-  const [purchases, setPurchases] = useState<PurchaseRecord[]>([]);
   const [mermaEntries, setMermaEntries] = useState<MermaRecord[]>([]);
   const [stockAdjustments, setStockAdjustments] = useState<
     StockAdjustmentRecord[]
@@ -649,20 +581,6 @@ export function InventoryView({
 
   // Shared error feedback (success uses global toast)
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
-
-  // Purchase form state
-  const [purchaseSearch, setPurchaseSearch] = useState('');
-  const [purchaseProductId, setPurchaseProductId] = useState<number | ''>('');
-  const [sourceType, setSourceType] = useState<PurchaseSourceType>('feria');
-  const [supplierName, setSupplierName] = useState('');
-  const [purchaseWeightUnit, setPurchaseWeightUnit] =
-    useState<WeightInputUnit>('kg');
-  const [purchaseAmountInput, setPurchaseAmountInput] = useState('');
-  const [purchaseTotalCostInput, setPurchaseTotalCostInput] = useState('');
-  const [updateProductCost, setUpdateProductCost] = useState(true);
-  const [purchaseNote, setPurchaseNote] = useState('');
-  const [isSavingPurchase, setIsSavingPurchase] = useState(false);
-  const purchaseSubmittingRef = useRef(false);
 
   // Merma form state
   const [mermaSearch, setMermaSearch] = useState('');
@@ -687,7 +605,93 @@ export function InventoryView({
   const [stockSupplier, setStockSupplier] = useState<SupplierFilter>('all');
   const [stockFilter, setStockFilter] = useState<StockFilter>('all');
   const [showInactiveStock, setShowInactiveStock] = useState(false);
+  const [showMoreStockFilters, setShowMoreStockFilters] = useState(false);
+  const [breadModalOpen, setBreadModalOpen] = useState(false);
+  const [feriaModalOpen, setFeriaModalOpen] = useState(false);
   const [adjustingProduct, setAdjustingProduct] = useState<Product | null>(null);
+  const [detailProductId, setDetailProductId] = useState<number | null>(null);
+  const [scannedStockProductId, setScannedStockProductId] = useState<
+    number | null
+  >(null);
+
+  const detailProduct = useMemo(
+    () =>
+      detailProductId !== null
+        ? (products.find((p) => p.id === detailProductId) ?? null)
+        : null,
+    [products, detailProductId]
+  );
+
+  const scannedStockProduct = useMemo(
+    () =>
+      scannedStockProductId !== null
+        ? (products.find((p) => p.id === scannedStockProductId) ?? null)
+        : null,
+    [products, scannedStockProductId]
+  );
+
+  const stockBarcodeMap = useMemo(
+    () => buildBarcodeLookupMap(products),
+    [products]
+  );
+
+  useBarcodeScanner({
+    enabled:
+      isActiveTab &&
+      subTab === 'stock' &&
+      !adjustingProduct &&
+      !detailProduct &&
+      !pendingMerma &&
+      !breadModalOpen &&
+      !feriaModalOpen,
+    onScan: (scannedCode) => {
+      const matched = findProductByBarcode(stockBarcodeMap, scannedCode);
+      if (!matched) {
+        playScannerTone('scan_not_found');
+        toastWarning(
+          'Código no encontrado',
+          `El código ${scannedCode} no existe en el inventario.`
+        );
+        return;
+      }
+
+      if (showMermaForm && matched.active) {
+        playScannerTone('scan_ok');
+        setMermaSearch('');
+        setMermaProductId(matched.id);
+        setMermaAmountInput('');
+        toastSuccess('Producto listo para merma', matched.name);
+        return;
+      }
+
+      playScannerTone('scan_ok');
+      setStockCategory('all');
+      setStockSupplier('all');
+      setStockFilter('all');
+      if (!matched.active) {
+        setShowInactiveStock(true);
+      }
+      setStockSearch(matched.barcode ?? scannedCode);
+      setScannedStockProductId(matched.id);
+    },
+  });
+
+  const categoryFilterOptions = useMemo(
+    () => getCategoryFilterOptions(storeConfig.categories),
+    [storeConfig.categories]
+  );
+
+  const secondaryStockFilterCount =
+    Number(stockSupplier !== 'all') + Number(showInactiveStock);
+
+  useEffect(() => {
+    if (
+      stockCategory !== 'all' &&
+      !storeConfig.categories.some((c) => c.slug === stockCategory)
+    ) {
+      setStockCategory('all');
+    }
+  }, [storeConfig.categories, stockCategory]);
 
   const historyControllerRef = useRef<AbortController | null>(null);
   const historySeqRef = useRef(0);
@@ -704,27 +708,21 @@ export function InventoryView({
     setHistoryError(null);
 
     try {
-      const [loadedPurchases, loadedMerma, loadedAdjustments] =
-        await Promise.all([
-          fetchPurchases({
-            limit: HISTORY_FETCH_LIMIT,
-            signal: controller.signal,
-          }),
-          fetchMermaEntries({
-            limit: HISTORY_FETCH_LIMIT,
-            signal: controller.signal,
-          }),
-          fetchStockAdjustments({
-            limit: HISTORY_FETCH_LIMIT,
-            signal: controller.signal,
-          }),
-        ]);
+      const [loadedMerma, loadedAdjustments] = await Promise.all([
+        fetchMermaEntries({
+          limit: HISTORY_FETCH_LIMIT,
+          signal: controller.signal,
+        }),
+        fetchStockAdjustments({
+          limit: HISTORY_FETCH_LIMIT,
+          signal: controller.signal,
+        }),
+      ]);
 
       if (controller.signal.aborted || historySeqRef.current !== seq) {
         return;
       }
 
-      setPurchases(loadedPurchases);
       setMermaEntries(loadedMerma);
       setStockAdjustments(loadedAdjustments);
     } catch (error) {
@@ -752,12 +750,66 @@ export function InventoryView({
   }, [loadHistory]);
 
   useEffect(() => {
-    if (pendingDraft && pendingDraft.mode === 'batch') {
-      setSubTab('purchases');
-      setPurchaseEntryMode('batch');
+    if (pendingDraft) {
+      setSubTab(
+        pendingDraft.targetSubTab ??
+          (pendingDraft.mode === 'order' ? 'orders' : 'invoice')
+      );
       setFeedbackError(null);
     }
   }, [pendingDraft]);
+
+  const handleBatchDraftCountChange = useCallback(
+    (count: number) => {
+      setBatchDraftCount(count);
+      onDraftCountChange?.(count);
+    },
+    [onDraftCountChange]
+  );
+
+  const handleStartNewOrder = useCallback(
+    (supplierNameValue: string | null, productIds: number[] = []) => {
+      const id = localDraftSeqRef.current++;
+      setLocalDraft({
+        id,
+        mode: 'order',
+        supplierName: supplierNameValue,
+        productIds,
+        targetSubTab: 'orders',
+      });
+      setSubTab('orders');
+      setFeedbackError(null);
+    },
+    []
+  );
+
+  const handleStartNewInvoice = useCallback(
+    (
+      supplierNameValue: string | null,
+      productIds: number[] = [],
+      items?: BatchInitialDraftItem[],
+      sourceOrderId?: number | null
+    ) => {
+      const id = localDraftSeqRef.current++;
+      setLocalDraft({
+        id,
+        mode: 'batch',
+        supplierName: supplierNameValue,
+        productIds,
+        ...(items && items.length > 0 ? { items } : {}),
+        ...(sourceOrderId ? { sourceOrderId } : {}),
+        targetSubTab: 'invoice',
+      });
+      setSubTab('invoice');
+      setFeedbackError(null);
+    },
+    []
+  );
+
+  const handleConsumeDraft = useCallback(() => {
+    setLocalDraft(null);
+    onConsumePendingDraft?.();
+  }, [onConsumePendingDraft]);
 
   useEffect(() => {
     // Never keep stale operatorId in pending confirmations or open stock modal on operator change/lock.
@@ -769,24 +821,10 @@ export function InventoryView({
     }
   }, [activeOperator?.id, activeOperator]);
 
-  const handleStartQuickSinglePurchase = useCallback((product: Product) => {
-    setFeedbackError(null);
-    setSubTab('purchases');
-    setPurchaseEntryMode('single');
-    setPurchaseSearch('');
-    setPurchaseProductId(product.id);
-    setSourceType(defaultSourceForCategory(product.category));
-    setSupplierName(product.supplierName ?? '');
-    setPurchaseWeightUnit('kg');
-    setPurchaseAmountInput('');
-    setPurchaseTotalCostInput('');
-    setUpdateProductCost(true);
-    setPurchaseNote('');
-  }, []);
-
   const handleStartQuickMerma = useCallback((product: Product) => {
     setFeedbackError(null);
-    setSubTab('merma');
+    setSubTab('stock');
+    setShowMermaForm(true);
     setMermaSearch('');
     setMermaProductId(product.id);
     setMermaWeightUnit('kg');
@@ -833,41 +871,21 @@ export function InventoryView({
     ]
   );
 
-  // Filtered product options for purchase picker
-  const purchaseProductOptions = useMemo(() => {
-    if (normalizeSearchText(purchaseSearch) === '') {
-      return activeProducts;
-    }
-    const matches: Product[] = [];
-    for (const entry of indexedActiveProducts) {
-      if (matchesSearchTokens(entry.searchHaystack, purchaseSearch)) {
-        matches.push(entry.product);
-      }
-    }
-    return matches;
-  }, [activeProducts, indexedActiveProducts, purchaseSearch]);
-
-  const selectedPurchaseProduct = useMemo(
-    () =>
-      purchaseProductId === ''
-        ? null
-        : activeProducts.find((p) => p.id === purchaseProductId) ?? null,
-    [activeProducts, purchaseProductId]
-  );
+  const deferredMermaSearch = useDeferredValue(mermaSearch);
 
   // Filtered product options for merma picker
   const mermaProductOptions = useMemo(() => {
-    if (normalizeSearchText(mermaSearch) === '') {
+    if (normalizeSearchText(deferredMermaSearch) === '') {
       return activeProducts;
     }
     const matches: Product[] = [];
     for (const entry of indexedActiveProducts) {
-      if (matchesSearchTokens(entry.searchHaystack, mermaSearch)) {
+      if (matchesSearchTokens(entry.searchHaystack, deferredMermaSearch)) {
         matches.push(entry.product);
       }
     }
     return matches;
-  }, [activeProducts, indexedActiveProducts, mermaSearch]);
+  }, [activeProducts, indexedActiveProducts, deferredMermaSearch]);
 
   const selectedMermaProduct = useMemo(
     () =>
@@ -903,6 +921,13 @@ export function InventoryView({
       attentionCount: negativeCount + emptyCount + lowCount,
     };
   }, [indexedAllProducts]);
+
+  useSlidingIndicator(
+    subtabsRef,
+    '.subtab-btn--active',
+    [subTab, batchDraftCount, stockSummary.attentionCount],
+    { axis: 'x' }
+  );
 
   const distinctSuppliers = useMemo(
     () => collectDistinctSuppliers(products),
@@ -975,37 +1000,6 @@ export function InventoryView({
     deferredStockSearch,
   ]);
 
-  // Live purchase calculator values
-  const purchaseWeighted = selectedPurchaseProduct
-    ? isWeightedMode(selectedPurchaseProduct.pricingMode)
-    : false;
-
-  const parsedPurchaseAmount = selectedPurchaseProduct
-    ? purchaseWeighted
-      ? parseWeightInputToGrams(purchaseAmountInput, purchaseWeightUnit)
-      : parseDigitsToInt(purchaseAmountInput)
-    : null;
-
-  const parsedPurchaseTotalCost = parseDigitsToInt(purchaseTotalCostInput);
-
-  const computedPurchaseUnitCost =
-    selectedPurchaseProduct &&
-    parsedPurchaseAmount !== null &&
-    parsedPurchaseAmount > 0 &&
-    parsedPurchaseTotalCost !== null &&
-    parsedPurchaseTotalCost > 0
-      ? calculateComputedUnitCostClp(
-          selectedPurchaseProduct.pricingMode,
-          parsedPurchaseAmount,
-          parsedPurchaseTotalCost
-        )
-      : null;
-
-  const costDeltaClp =
-    selectedPurchaseProduct && computedPurchaseUnitCost !== null
-      ? computedPurchaseUnitCost - selectedPurchaseProduct.costClp
-      : null;
-
   // Live merma calculator values
   const mermaWeighted = selectedMermaProduct
     ? isWeightedMode(selectedMermaProduct.pricingMode)
@@ -1026,36 +1020,15 @@ export function InventoryView({
         )
       : null;
 
-  const handleSelectPurchaseProduct = (product: Product | null) => {
-    setFeedbackError(null);
-    if (!product) {
-      setPurchaseProductId('');
-      setPurchaseSearch('');
-      setPurchaseAmountInput('');
-      return;
-    }
-    setPurchaseProductId(product.id);
-    setPurchaseSearch('');
-    setPurchaseAmountInput('');
-    setSourceType(defaultSourceForCategory(product.category));
-    setSupplierName(product.supplierName ?? '');
-    if (isWeightedMode(product.pricingMode)) {
-      setPurchaseWeightUnit('kg');
-    }
-  };
-
   const handleBatchPurchaseRecorded = async (
     response: CreateBatchPurchaseResponse
   ) => {
-    const orderedNewestFirst = [...response.purchases].reverse();
-    setPurchases((prev) => [
-      ...orderedNewestFirst,
-      ...prev,
-    ].slice(0, HISTORY_FETCH_LIMIT));
+    setSuppliersRefreshToken((prev) => prev + 1);
 
     const firstSupplier = response.purchases[0]?.supplierName;
+    const displayTotal = response.grandTotalClp ?? response.totalCostClp;
     toastSuccess(
-      `Pedido registrado: ${formatClp(response.totalCostClp)}`,
+      `Pedido registrado: ${formatClp(displayTotal)}`,
       `${response.itemCount} ${
         response.itemCount === 1 ? 'producto' : 'productos'
       }${firstSupplier ? ` · ${firstSupplier}` : ''} ingresados al stock.`
@@ -1095,132 +1068,6 @@ export function InventoryView({
     setMermaAmountInput('');
     if (isWeightedMode(product.pricingMode)) {
       setMermaWeightUnit('kg');
-    }
-  };
-
-  const handlePurchaseSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (purchaseSubmittingRef.current) {
-      return;
-    }
-
-    setFeedbackError(null);
-
-    if (!activeOperator) {
-      setFeedbackError('Active su PIN de operador antes de registrar una compra.');
-      onRequestOperatorPin(
-        'Ingrese su PIN de operador para registrar compras y actualizar costos.'
-      );
-      return;
-    }
-
-    if (!selectedPurchaseProduct) {
-      setFeedbackError('Seleccione un producto para registrar la compra.');
-      return;
-    }
-
-    const maxPurchaseAmount = purchaseWeighted
-      ? storeConfig.limits.maxBulkGrams
-      : storeConfig.limits.maxBulkQuantity;
-    if (
-      parsedPurchaseAmount === null ||
-      parsedPurchaseAmount <= 0 ||
-      parsedPurchaseAmount > maxPurchaseAmount
-    ) {
-      setFeedbackError(
-        purchaseWeighted
-          ? `Ingrese un peso comprado válido entre 1 g y ${formatGrams(maxPurchaseAmount)}.`
-          : `Ingrese una cantidad entera entre 1 y ${maxPurchaseAmount.toLocaleString('es-CL')}.`
-      );
-      return;
-    }
-
-    if (
-      parsedPurchaseTotalCost === null ||
-      parsedPurchaseTotalCost <= 0 ||
-      parsedPurchaseTotalCost > storeConfig.limits.maxClpAmount
-    ) {
-      setFeedbackError(
-        `Ingrese un total pagado en CLP entre $1 y ${formatClp(storeConfig.limits.maxClpAmount)}.`
-      );
-      return;
-    }
-
-    if (
-      computedPurchaseUnitCost === null ||
-      computedPurchaseUnitCost < 1 ||
-      computedPurchaseUnitCost > storeConfig.limits.maxClpAmount
-    ) {
-      setFeedbackError(
-        'El total pagado no produce un costo unitario válido (revise cantidad y monto ingresado).'
-      );
-      return;
-    }
-
-    purchaseSubmittingRef.current = true;
-    setIsSavingPurchase(true);
-
-    try {
-      const result = await createPurchase({
-        operatorId: activeOperator.id,
-        productId: selectedPurchaseProduct.id,
-        sourceType,
-        supplierName: supplierName.trim() === '' ? null : supplierName.trim(),
-        ...(purchaseWeighted
-          ? { grams: parsedPurchaseAmount }
-          : { quantity: parsedPurchaseAmount }),
-        totalCostClp: parsedPurchaseTotalCost,
-        updateProductCost,
-        note: purchaseNote.trim() === '' ? null : purchaseNote.trim(),
-      });
-
-      setPurchases((prev) => [
-        result.purchase,
-        ...prev.slice(0, HISTORY_FETCH_LIMIT - 1),
-      ]);
-
-      const amountLabel = formatStockAmount(
-        parsedPurchaseAmount,
-        selectedPurchaseProduct.pricingMode
-      );
-      const costMsg = result.purchase.costUpdated
-        ? ` · Costo: ${formatPriceWithUnit(
-            result.purchase.computedUnitCostClp,
-            selectedPurchaseProduct.pricingMode
-          )}`
-        : '';
-
-      toastSuccess(
-        `Compra registrada: ${formatClp(result.purchase.totalCostClp)}`,
-        `+${amountLabel} de "${result.product.name}"${costMsg}`
-      );
-
-      setPurchaseAmountInput('');
-      setPurchaseTotalCostInput('');
-      setPurchaseNote('');
-
-      if (onProductUpdated) {
-        onProductUpdated(result.product);
-      } else {
-        try {
-          await onProductsChanged();
-        } catch (refreshError) {
-          console.error('Error al refrescar productos tras registrar compra:', refreshError);
-          setFeedbackError(
-            'La compra quedó registrada, pero no se pudo actualizar el stock en pantalla. Recargue para verlo.'
-          );
-        }
-      }
-    } catch (error) {
-      console.error('Error al registrar compra:', error);
-      setFeedbackError(
-        error instanceof Error
-          ? error.message
-          : 'No se pudo registrar la compra.'
-      );
-    } finally {
-      purchaseSubmittingRef.current = false;
-      setIsSavingPurchase(false);
     }
   };
 
@@ -1408,73 +1255,105 @@ export function InventoryView({
     <section className="sheet" aria-label="Inventario y compras">
       <div className="sheet-header">
         <div>
-          <h2 className="panel-heading">Inventario y abastecimiento</h2>
+          <h2 className="panel-heading">Proveedores y Stock</h2>
           <p className="panel-subtitle">
-            Revise su stock actual y alertas de reposición, ingrese compras de
-            feria o distribuidores y registre mermas.
+            Gestione sus distribuidores, arme pedidos inteligentes, reciba
+            facturas, controle stock y administre envases retornables.
           </p>
         </div>
 
-        <div
-          className="inventory-subtabs"
-          role="tablist"
-          aria-label="Secciones de inventario"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'stock'}
-            className={`subtab-btn ${
-              subTab === 'stock' ? 'subtab-btn--active' : ''
-            }`}
-            onClick={() => {
-              setSubTab('stock');
-              setFeedbackError(null);
-            }}
+        <div className="catalog-header-actions">
+          <div
+            ref={subtabsRef}
+            className="inventory-subtabs"
+            role="tablist"
+            aria-label="Secciones de proveedores y stock"
           >
-            Stock actual
-            {stockSummary.attentionCount > 0 && (
-              <span className="subtab-count">
-                {stockSummary.attentionCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'purchases'}
-            className={`subtab-btn ${
-              subTab === 'purchases' ? 'subtab-btn--active' : ''
-            }`}
-            onClick={() => {
-              setSubTab('purchases');
-              setFeedbackError(null);
-            }}
-          >
-            Ingresar compras
-            {batchDraftCount > 0 && (
-              <span
-                className="subtab-count subtab-count--draft"
-                title="Productos en borrador del pedido"
-              >
-                {batchDraftCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'merma'}
-            className={`subtab-btn ${
-              subTab === 'merma' ? 'subtab-btn--active' : ''
-            }`}
-            onClick={() => {
-              setSubTab('merma');
-              setFeedbackError(null);
-            }}
-          >
-            Mermas y pérdidas
-          </button>
+            <span className="sliding-indicator" aria-hidden="true" />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'suppliers'}
+              className={`subtab-btn ${
+                subTab === 'suppliers' ? 'subtab-btn--active' : ''
+              }`}
+              onClick={() => {
+                setSubTab('suppliers');
+                setFeedbackError(null);
+              }}
+            >
+              Proveedores y facturas
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'orders'}
+              className={`subtab-btn ${
+                subTab === 'orders' ? 'subtab-btn--active' : ''
+              }`}
+              onClick={() => {
+                setSubTab('orders');
+                setFeedbackError(null);
+              }}
+            >
+              Pedidos
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'invoice'}
+              className={`subtab-btn ${
+                subTab === 'invoice' ? 'subtab-btn--active' : ''
+              }`}
+              onClick={() => {
+                setSubTab('invoice');
+                setFeedbackError(null);
+              }}
+            >
+              Recibir factura
+              {batchDraftCount > 0 && (
+                <span
+                  className="subtab-count subtab-count--draft"
+                  title="Líneas en borrador"
+                >
+                  {batchDraftCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'stock'}
+              className={`subtab-btn ${
+                subTab === 'stock' ? 'subtab-btn--active' : ''
+              }`}
+              onClick={() => {
+                setSubTab('stock');
+                setFeedbackError(null);
+              }}
+            >
+              Stock y mermas
+              {stockSummary.attentionCount > 0 && (
+                <span className="subtab-count">
+                  {stockSummary.attentionCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={subTab === 'returnables'}
+              className={`subtab-btn ${
+                subTab === 'returnables' ? 'subtab-btn--active' : ''
+              }`}
+              onClick={() => {
+                setSubTab('returnables');
+                setFeedbackError(null);
+              }}
+            >
+              Envases retornables
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1513,468 +1392,146 @@ export function InventoryView({
         </div>
       )}
 
-      {/* SUB-VIEW 1: REGISTRAR COMPRA (kept mounted so in-progress truck deliveries never vanish on tab switch) */}
+      {/* SUB-VIEW 1: PROVEEDORES Y FACTURAS (Coca-Cola / CCU / Fruna Hub) */}
+      {subTab === 'suppliers' && (
+        <Suspense
+          fallback={
+            <div className="sheet-band tab-loading-fallback" aria-busy="true">
+              Cargando proveedores…
+            </div>
+          }
+        >
+          <SuppliersHubPanel
+            activeProducts={activeProducts}
+            activeOperator={activeOperator}
+            onRequestOperatorPin={onRequestOperatorPin}
+            onStartNewOrder={handleStartNewOrder}
+            onStartNewInvoice={handleStartNewInvoice}
+            onOpenReturnables={() => {
+              setSubTab('returnables');
+              setFeedbackError(null);
+            }}
+            onOpenBreadModal={() => setBreadModalOpen(true)}
+            onOpenFeriaModal={() => setFeriaModalOpen(true)}
+            refreshToken={suppliersRefreshToken}
+          />
+        </Suspense>
+      )}
+
+      {/* SUB-VIEW 2: PEDIDOS INTELIGENTES (Pre-order Builder) */}
+      {subTab === 'orders' && (
+        <Suspense
+          fallback={
+            <div className="sheet-band tab-loading-fallback" aria-busy="true">
+              Cargando pedidos…
+            </div>
+          }
+        >
+          <SupplierOrderBuilderPanel
+            activeProducts={activeProducts}
+            activeOperator={activeOperator}
+            isActive={isActiveTab && subTab === 'orders'}
+            initialSupplierName={
+              (localDraft?.mode === 'order' ? localDraft.supplierName : null) ??
+              (pendingDraft?.mode === 'order' ? pendingDraft.supplierName : null)
+            }
+            initialProductIds={
+              (localDraft?.mode === 'order' ? localDraft.productIds : null) ??
+              (pendingDraft?.mode === 'order' ? pendingDraft.productIds : null)
+            }
+            draftSignalId={
+              localDraft?.mode === 'order'
+                ? localDraft.id
+                : pendingDraft?.mode === 'order'
+                  ? pendingDraft.id
+                  : null
+            }
+            onConsumeDraftSignal={handleConsumeDraft}
+            onRequestOperatorPin={onRequestOperatorPin}
+            onReceiveOrderIntoInvoice={(order, items) =>
+              handleStartNewInvoice(
+                order.supplierName,
+                items.map((it) => it.productId),
+                items,
+                order.id
+              )
+            }
+            onOrdersChanged={() => setSuppliersRefreshToken((prev) => prev + 1)}
+          />
+        </Suspense>
+      )}
+
+      {/* SUB-VIEW 2: NUEVA FACTURA / COMPRA (kept mounted so unsaved invoices never vanish on tab switch) */}
       <div
-        className={subTab === 'purchases' ? undefined : 'tab-pane--hidden'}
-        aria-hidden={subTab !== 'purchases' || undefined}
+        className={subTab === 'invoice' ? undefined : 'tab-pane--hidden'}
+        aria-hidden={subTab !== 'invoice' || undefined}
       >
         <div className="sheet-band sheet-band--accent-purchase">
-            <div className="sheet-section-header">
-              <div>
-                <h3 className="panel-heading">
-                  {purchaseEntryMode === 'batch'
-                    ? 'Ingreso de pedido / camión (varios productos)'
-                    : 'Compra individual (Feria / Mayorista / Panadería)'}
-                </h3>
-                <p className="panel-subtitle">
-                  {purchaseEntryMode === 'batch'
-                    ? 'Registre en una sola pantalla el pedido completo de CCU, Coca-Cola, Fruna u otro distribuidor, con cálculo automático de packs y costo unitario.'
-                    : 'Ingrese el total pagado por la caja, saco o paquete de un producto para calcular el costo exacto por kilo o unidad.'}
-                </p>
-              </div>
-
-              <div
-                className="segmented-control segmented-control--tight purchase-mode-switch"
-                role="tablist"
-                aria-label="Modo de ingreso de compras"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={purchaseEntryMode === 'single'}
-                  className={`segmented-btn ${
-                    purchaseEntryMode === 'single' ? 'segmented-btn--active' : ''
-                  }`}
-                  onClick={() => {
-                    setPurchaseEntryMode('single');
-                    setFeedbackError(null);
-                  }}
-                >
-                  Compra rápida (1)
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={purchaseEntryMode === 'batch'}
-                  className={`segmented-btn ${
-                    purchaseEntryMode === 'batch' ? 'segmented-btn--active' : ''
-                  }`}
-                  onClick={() => {
-                    setPurchaseEntryMode('batch');
-                    setFeedbackError(null);
-                  }}
-                >
-                  {batchDraftCount > 0
-                    ? `Pedido camión (${batchDraftCount})`
-                    : 'Pedido camión (varios)'}
-                </button>
-              </div>
+          <div className="sheet-section-header sheet-section-header--tight">
+            <div>
+              <h3 className="panel-heading">Recibir factura o compra</h3>
+              <p className="panel-subtitle">
+                Registre la llegada de 1 producto o todo el camión de cualquier
+                distribuidor, feria o panadería.
+              </p>
             </div>
-
-            {!isLoadingProducts && activeProducts.length === 0 ? (
-              <div className="inventory-form">
-                <EmptyState
-                  icon={<TagIcon size={22} />}
-                  title="Primero agrega productos al catálogo"
-                  description="Para registrar compras de feria, distribuidores o panadería necesitas tener al menos un producto activo en tu catálogo."
-                  actionLabel="Ir al Catálogo"
-                  onAction={() => onNavigateTab('catalog')}
-                  compact
-                />
-              </div>
-            ) : (
-              <>
-                <div
-                  className={
-                    purchaseEntryMode === 'batch' ? undefined : 'tab-pane--hidden'
-                  }
-                  aria-hidden={purchaseEntryMode !== 'batch' || undefined}
-                >
-                  <BatchPurchasePanel
-                    activeProducts={activeProducts}
-                    activeOperator={activeOperator}
-                    initialDraft={pendingDraft}
-                    onConsumeInitialDraft={onConsumePendingDraft}
-                    onDraftCountChange={setBatchDraftCount}
-                    onRequestOperatorPin={onRequestOperatorPin}
-                    onBatchRecorded={handleBatchPurchaseRecorded}
-                  />
-                </div>
-                {purchaseEntryMode === 'single' && (
-            <form
-              className="form-stack inventory-form"
-              onSubmit={handlePurchaseSubmit}
+            <button
+              type="button"
+              className="btn btn--secondary btn--sm"
+              onClick={() => setFeriaModalOpen(true)}
             >
-              <ProductPickerField
-                id="purchase-product-picker"
-                label="1. Elija el producto comprado"
-                placeholder="Buscar por nombre o escanear código…"
-                searchValue={purchaseSearch}
-                options={purchaseProductOptions}
-                totalActiveCount={activeProducts.length}
-                selectedProduct={selectedPurchaseProduct}
-                disabled={isSavingPurchase}
-                isLoading={isLoadingProducts}
-                showSalePrice
-                onSearchChange={(val) => {
-                  setPurchaseSearch(val);
-                  setFeedbackError(null);
-                }}
-                onSelect={(product) => handleSelectPurchaseProduct(product)}
-                onClear={() => handleSelectPurchaseProduct(null)}
+              Llegué de la Feria
+            </button>
+          </div>
+
+          {!isLoadingProducts && activeProducts.length === 0 ? (
+            <div className="inventory-form">
+              <EmptyState
+                icon={<TagIcon size={22} />}
+                title="Primero agrega productos al catálogo"
+                description="Para registrar facturas o compras necesitas tener al menos un producto activo en tu catálogo."
+                actionLabel="Ir al Catálogo"
+                onAction={() => onNavigateTab('catalog')}
+                compact
               />
-
-              {selectedPurchaseProduct && (
-                <>
-                  <div className="form-grid-2">
-                    <div className="field">
-                      <span className="field-label">2. Origen de compra</span>
-                      <div
-                        className="segmented-control segmented-control--3 segmented-control--tight"
-                        role="radiogroup"
-                        aria-label="Origen de compra"
-                      >
-                        {PURCHASE_SOURCE_OPTIONS.map((option) => (
-                          <button
-                            key={option}
-                            type="button"
-                            role="radio"
-                            aria-checked={sourceType === option}
-                            className={`segmented-btn ${
-                              sourceType === option ? 'segmented-btn--active' : ''
-                            }`}
-                            onClick={() => setSourceType(option)}
-                            disabled={isSavingPurchase}
-                          >
-                            {PURCHASE_SOURCE_LABELS[option]}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="field">
-                      <label htmlFor="purchase-supplier" className="field-label">
-                        Proveedor o puesto (opcional)
-                      </label>
-                      <input
-                        id="purchase-supplier"
-                        type="text"
-                        className="input"
-                        maxLength={120}
-                        value={supplierName}
-                        onChange={(event) => setSupplierName(event.target.value)}
-                        placeholder={
-                          sourceType === 'feria'
-                            ? 'Ej: Lo Valledor, puesto 18'
-                            : sourceType === 'panaderia'
-                              ? 'Ej: Panadería San José'
-                              : 'Ej: Distribuidora Central'
-                        }
-                        disabled={isSavingPurchase}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="form-grid-2">
-                    <div className="field">
-                      <div className="field-label-row">
-                        <label
-                          htmlFor="purchase-amount"
-                          className="field-label"
-                        >
-                          {purchaseWeighted
-                            ? purchaseWeightUnit === 'kg'
-                              ? 'Peso total comprado (kilos)'
-                              : 'Peso total comprado (gramos)'
-                            : selectedPurchaseProduct.pricingMode === 'bundle'
-                              ? 'Cantidad comprada (atados)'
-                              : 'Cantidad comprada (unidades)'}
-                        </label>
-                        {purchaseWeighted && (
-                          <div className="inline-unit-toggle">
-                            <button
-                              type="button"
-                              className={`chip-btn ${
-                                purchaseWeightUnit === 'kg'
-                                  ? 'chip-btn--active'
-                                  : ''
-                              }`}
-                              onClick={() => {
-                                if (purchaseWeightUnit !== 'kg') {
-                                  if (
-                                    parsedPurchaseAmount !== null &&
-                                    parsedPurchaseAmount > 0
-                                  ) {
-                                    setPurchaseAmountInput(
-                                      formatGramsAsKgInput(parsedPurchaseAmount)
-                                    );
-                                  }
-                                  setPurchaseWeightUnit('kg');
-                                }
-                              }}
-                              disabled={isSavingPurchase}
-                            >
-                              kg
-                            </button>
-                            <button
-                              type="button"
-                              className={`chip-btn ${
-                                purchaseWeightUnit === 'g'
-                                  ? 'chip-btn--active'
-                                  : ''
-                              }`}
-                              onClick={() => {
-                                if (purchaseWeightUnit !== 'g') {
-                                  if (
-                                    parsedPurchaseAmount !== null &&
-                                    parsedPurchaseAmount > 0
-                                  ) {
-                                    setPurchaseAmountInput(
-                                      String(parsedPurchaseAmount)
-                                    );
-                                  }
-                                  setPurchaseWeightUnit('g');
-                                }
-                              }}
-                              disabled={isSavingPurchase}
-                            >
-                              g
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      <input
-                        id="purchase-amount"
-                        type="text"
-                        inputMode={
-                          purchaseWeighted && purchaseWeightUnit === 'kg'
-                            ? 'decimal'
-                            : 'numeric'
-                        }
-                        className="input input--lg input--numeric"
-                        value={purchaseAmountInput}
-                        onChange={(event) => {
-                          const raw = event.target.value;
-                          setPurchaseAmountInput(
-                            purchaseWeighted && purchaseWeightUnit === 'kg'
-                              ? raw.replace(/[^\d.,]/g, '')
-                              : raw.replace(/[^\d]/g, '').slice(0, 7)
-                          );
-                          setFeedbackError(null);
-                        }}
-                        placeholder={
-                          purchaseWeighted
-                            ? purchaseWeightUnit === 'kg'
-                              ? 'Ej: 18 o 12,5'
-                              : 'Ej: 18000'
-                            : 'Ej: 24'
-                        }
-                        disabled={isSavingPurchase}
-                      />
-                      {purchaseWeighted &&
-                        parsedPurchaseAmount !== null &&
-                        parsedPurchaseAmount > 0 && (
-                          <p className="field-hint">
-                            Equivale a{' '}
-                            <strong>{formatGrams(parsedPurchaseAmount)}</strong>{' '}
-                            de ingreso al stock.
-                          </p>
-                        )}
-                    </div>
-
-                    <div className="field">
-                      <label
-                        htmlFor="purchase-total-cost"
-                        className="field-label"
-                      >
-                        Total pagado (CLP)
-                      </label>
-                      <input
-                        id="purchase-total-cost"
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={9}
-                        className="input input--lg input--numeric"
-                        value={purchaseTotalCostInput}
-                        onChange={(event) => {
-                          setPurchaseTotalCostInput(
-                            event.target.value.replace(/[^\d]/g, '').slice(0, 9)
-                          );
-                          setFeedbackError(null);
-                        }}
-                        placeholder="Ej: 22000"
-                        disabled={isSavingPurchase}
-                      />
-                      {parsedPurchaseTotalCost !== null &&
-                        parsedPurchaseTotalCost > 0 && (
-                          <p className="field-hint">
-                            Total:{' '}
-                            <strong>
-                              {formatClp(parsedPurchaseTotalCost)}
-                            </strong>
-                          </p>
-                        )}
-                    </div>
-                  </div>
-
-                  {/* Bulk-to-unit/kg cost calculator preview */}
-                  <div
-                    className={`cost-preview-card ${
-                      computedPurchaseUnitCost !== null &&
-                      computedPurchaseUnitCost >=
-                        selectedPurchaseProduct.salePriceClp
-                        ? 'cost-preview-card--warning'
-                        : ''
-                    }`}
-                  >
-                    <div className="cost-preview-grid">
-                      <div>
-                        <span className="cost-preview-label">
-                          Costo calculado
-                        </span>
-                        <strong className="cost-preview-main">
-                          {computedPurchaseUnitCost !== null
-                            ? formatPriceWithUnit(
-                                computedPurchaseUnitCost,
-                                selectedPurchaseProduct.pricingMode
-                              )
-                            : '—'}
-                        </strong>
-                      </div>
-                      <div>
-                        <span className="cost-preview-label">Costo actual</span>
-                        <strong className="cost-preview-sub">
-                          {formatPriceWithUnit(
-                            selectedPurchaseProduct.costClp,
-                            selectedPurchaseProduct.pricingMode
-                          )}
-                        </strong>
-                        {costDeltaClp !== null && (
-                          <span
-                            className={`cost-delta-pill ${
-                              costDeltaClp > 0
-                                ? 'cost-delta-pill--up'
-                                : costDeltaClp < 0
-                                  ? 'cost-delta-pill--down'
-                                  : 'cost-delta-pill--same'
-                            }`}
-                          >
-                            {costDeltaClp === 0
-                              ? 'Igual al actual'
-                              : `${formatSignedClp(costDeltaClp)} / ${
-                                  PRICING_UNIT_SHORT[
-                                    selectedPurchaseProduct.pricingMode
-                                  ]
-                                }`}
-                          </span>
-                        )}
-                      </div>
-                      <div>
-                        <span className="cost-preview-label">
-                          Precio venta actual
-                        </span>
-                        <strong className="cost-preview-sub">
-                          {formatPriceWithUnit(
-                            selectedPurchaseProduct.salePriceClp,
-                            selectedPurchaseProduct.pricingMode
-                          )}
-                        </strong>
-                        <span className="cost-preview-hint">
-                          Stock tras compra:{' '}
-                          {parsedPurchaseAmount !== null
-                            ? formatStockAmount(
-                                selectedPurchaseProduct.stockAmount +
-                                  parsedPurchaseAmount,
-                                selectedPurchaseProduct.pricingMode
-                              )
-                            : formatStockAmount(
-                                selectedPurchaseProduct.stockAmount,
-                                selectedPurchaseProduct.pricingMode
-                              )}
-                        </span>
-                      </div>
-                    </div>
-
-                    {computedPurchaseUnitCost !== null &&
-                      computedPurchaseUnitCost >=
-                        selectedPurchaseProduct.salePriceClp && (
-                        <p className="balance-preview-note">
-                          Atención: el costo calculado iguala o supera el precio
-                          de venta actual. Considere revisar el precio en el
-                          catálogo.
-                        </p>
-                      )}
-                  </div>
-
-                  <div className="form-grid-2">
-                    <label className="checkbox-row">
-                      <input
-                        type="checkbox"
-                        checked={updateProductCost}
-                        onChange={(event) =>
-                          setUpdateProductCost(event.target.checked)
-                        }
-                        disabled={isSavingPurchase}
-                      />
-                      <span>
-                        Actualizar el costo actual del producto con este cálculo
-                      </span>
-                    </label>
-
-                    <div className="field">
-                      <label htmlFor="purchase-note" className="field-label">
-                        Nota (opcional)
-                      </label>
-                      <input
-                        id="purchase-note"
-                        type="text"
-                        className="input"
-                        maxLength={240}
-                        value={purchaseNote}
-                        onChange={(event) =>
-                          setPurchaseNote(event.target.value)
-                        }
-                        placeholder="Ej: Caja 18 kg, buena calidad"
-                        disabled={isSavingPurchase}
-                      />
-                    </div>
-                  </div>
-                  <div className="inventory-form-actions">
-                    <button
-                      type="submit"
-                      className="btn btn--success btn--lg"
-                      disabled={
-                        isSavingPurchase ||
-                        parsedPurchaseAmount === null ||
-                        parsedPurchaseTotalCost === null
-                      }
-                    >
-                      {isSavingPurchase ? 'Guardando compra…' : 'Registrar compra'}
-                    </button>
-                  </div>
-                </>
-              )}
-            </form>
-                )}
-              </>
-            )}
+            </div>
+          ) : (
+            <BatchPurchasePanel
+              activeProducts={activeProducts}
+              activeOperator={activeOperator}
+              isActive={isActiveTab && subTab === 'invoice'}
+              initialDraft={
+                (localDraft?.mode === 'batch' ? localDraft : null) ??
+                (pendingDraft?.mode === 'batch' ? pendingDraft : null)
+              }
+              onConsumeInitialDraft={handleConsumeDraft}
+              onDraftCountChange={handleBatchDraftCountChange}
+              onRequestOperatorPin={onRequestOperatorPin}
+              onRequestCreateProduct={onCreateProductFromInventory}
+              onBatchRecorded={handleBatchPurchaseRecorded}
+            />
+          )}
         </div>
-
-        <PurchasesHistorySection
-          isLoadingHistory={isLoadingHistory}
-          purchases={purchases}
-        />
       </div>
 
-      {/* SUB-VIEW 2: REGISTRAR MERMA */}
-      {subTab === 'merma' && (
-        <>
+      {/* SUB-VIEW 3: STOCK Y MERMAS — Inline Merma Form when toggled */}
+      {subTab === 'stock' && showMermaForm && (
           <div className="sheet-band sheet-band--accent-merma">
-            <h3 className="panel-heading">Registrar merma o pérdida</h3>
-            <p className="panel-subtitle">
-              Registre productos podridos, vencidos o dañados para descontarlos
-              del stock y calcular la pérdida real al costo actual.
-            </p>
+            <div className="sheet-section-header sheet-section-header--tight">
+              <div>
+                <h3 className="panel-heading">Registrar merma o pérdida</h3>
+                <p className="panel-subtitle">
+                  Descuente productos podridos, vencidos o dañados al costo actual.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => setShowMermaForm(false)}
+              >
+                Cerrar formulario
+              </button>
+            </div>
 
             {!isLoadingProducts && activeProducts.length === 0 ? (
               <div className="inventory-form">
@@ -2169,7 +1726,7 @@ export function InventoryView({
                   {/* Merma loss preview */}
                   <div className="balance-preview balance-preview--warning">
                     <div className="balance-preview-row">
-                      <span>Costo unitario actual (snapshot)</span>
+                      <span>Costo guardado del producto</span>
                       <strong>
                         {formatPriceWithUnit(
                           selectedMermaProduct.costClp,
@@ -2218,17 +1775,65 @@ export function InventoryView({
             </form>
             )}
           </div>
-
-          <MermaHistorySection
-            isLoadingHistory={isLoadingHistory}
-            mermaEntries={mermaEntries}
-          />
-        </>
       )}
 
       {/* SUB-VIEW 3: STOCK ACTUAL */}
       {subTab === 'stock' && (
         <>
+          {scannedStockProduct && (
+            <div className="sheet-alert-wrap">
+              <div className="scanner-quick-banner" role="status">
+                <div className="scanner-quick-banner-main">
+                  {scannedStockProduct.barcode && (
+                    <span className="pill pill--mono">
+                      {scannedStockProduct.barcode}
+                    </span>
+                  )}
+                  <strong>{scannedStockProduct.name}</strong>
+                  <span className="pill pill--neutral tabular-nums">
+                    Stock:{' '}
+                    {formatStockAmount(
+                      scannedStockProduct.stockAmount,
+                      scannedStockProduct.pricingMode
+                    )}
+                  </span>
+                </div>
+                <div className="alert-action-group">
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--sm"
+                    onClick={() => setAdjustingProduct(scannedStockProduct)}
+                  >
+                    Ajustar stock (conteo)
+                  </button>
+                  {scannedStockProduct.active && (
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--sm"
+                      onClick={() => handleStartQuickMerma(scannedStockProduct)}
+                    >
+                      Registrar merma
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    onClick={() => setDetailProductId(scannedStockProduct.id)}
+                  >
+                    Ver ficha
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    onClick={() => setScannedStockProductId(null)}
+                  >
+                    Cerrar
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           <div
             className="metric-strip metric-strip--4"
             aria-label="Resumen y filtro rápido de alertas de stock"
@@ -2250,14 +1855,14 @@ export function InventoryView({
                 )
               }
             >
-              <span className="kpi-label">Por reponer (total)</span>
+              <span className="kpi-label">Falta reponer</span>
               <strong className="kpi-value">
                 {stockSummary.attentionCount}
               </strong>
               <span className="kpi-card-hint">
                 {stockFilter === 'attention'
-                  ? 'Filtro activo · Clic para ver todos'
-                  : 'Clic para ver solo alertas'}
+                  ? 'Filtro activo · Toque para ver todos'
+                  : 'Toque para ver solo alertas'}
               </span>
             </button>
             <button
@@ -2275,14 +1880,14 @@ export function InventoryView({
                 )
               }
             >
-              <span className="kpi-label">Stock negativo</span>
+              <span className="kpi-label">Por revisar (&lt; 0)</span>
               <strong className="kpi-value">
                 {stockSummary.negativeCount}
               </strong>
               <span className="kpi-card-hint">
                 {stockFilter === 'negative'
-                  ? 'Filtro activo · Clic para ver todos'
-                  : 'Por cuadrar con conteo físico'}
+                  ? 'Filtro activo · Toque para ver todos'
+                  : 'Para cuadrar con lo contado'}
               </span>
             </button>
             <button
@@ -2298,12 +1903,12 @@ export function InventoryView({
                 setStockFilter((prev) => (prev === 'empty' ? 'all' : 'empty'))
               }
             >
-              <span className="kpi-label">Sin stock (0)</span>
+              <span className="kpi-label">Agotados (0)</span>
               <strong className="kpi-value">{stockSummary.emptyCount}</strong>
               <span className="kpi-card-hint">
                 {stockFilter === 'empty'
-                  ? 'Filtro activo · Clic para ver todos'
-                  : 'Clic para filtrar sin stock'}
+                  ? 'Filtro activo · Toque para ver todos'
+                  : 'Toque para ver agotados'}
               </span>
             </button>
             <button
@@ -2319,7 +1924,7 @@ export function InventoryView({
                 setStockFilter((prev) => (prev === 'low' ? 'all' : 'low'))
               }
             >
-              <span className="kpi-label">Stock bajo</span>
+              <span className="kpi-label">Queda poco</span>
               <strong className="kpi-value">{stockSummary.lowCount}</strong>
               <span className="kpi-card-hint">
                 {stockFilter === 'low'
@@ -2345,7 +1950,7 @@ export function InventoryView({
                 role="group"
                 aria-label="Filtrar por categoría"
               >
-                {CATEGORY_FILTER_OPTIONS.map((item) => (
+                {categoryFilterOptions.map((item) => (
                   <button
                     key={item.value}
                     type="button"
@@ -2359,25 +1964,56 @@ export function InventoryView({
                 ))}
               </div>
 
-              <label className="checkbox-row checkbox-row--inline">
-                <input
-                  type="checkbox"
-                  checked={showInactiveStock}
-                  onChange={(event) =>
-                    setShowInactiveStock(event.target.checked)
-                  }
-                />
-                <span>Mostrar inactivos</span>
-              </label>
+              <button
+                type="button"
+                className={`btn btn--sm ${
+                  showMermaForm ? 'btn--danger' : 'btn--secondary'
+                }`}
+                onClick={() => setShowMermaForm((prev) => !prev)}
+              >
+                {showMermaForm ? 'Ocultar merma' : 'Registrar merma'}
+              </button>
+
+              <button
+                type="button"
+                className={`btn btn--sm ${
+                  showMoreStockFilters || secondaryStockFilterCount > 0
+                    ? 'btn--secondary'
+                    : 'btn--ghost'
+                }`}
+                aria-expanded={showMoreStockFilters}
+                onClick={() => setShowMoreStockFilters((prev) => !prev)}
+              >
+                {showMoreStockFilters
+                  ? 'Ocultar filtros'
+                  : secondaryStockFilterCount > 0
+                    ? `Más filtros (${secondaryStockFilterCount})`
+                    : 'Más filtros'}
+              </button>
             </div>
 
-            <SupplierFilterBar
-              suppliers={distinctSuppliers}
-              hasUnassigned={hasUnassignedSupplier}
-              selectedSupplier={stockSupplier}
-              ariaLabel="Filtrar stock por proveedor"
-              onSelect={setStockSupplier}
-            />
+            {showMoreStockFilters && (
+              <div className="more-filters-drawer">
+                <label className="checkbox-row checkbox-row--inline">
+                  <input
+                    type="checkbox"
+                    checked={showInactiveStock}
+                    onChange={(event) =>
+                      setShowInactiveStock(event.target.checked)
+                    }
+                  />
+                  <span>Mostrar productos ocultos</span>
+                </label>
+
+                <SupplierFilterBar
+                  suppliers={distinctSuppliers}
+                  hasUnassigned={hasUnassignedSupplier}
+                  selectedSupplier={stockSupplier}
+                  ariaLabel="Filtrar stock por proveedor"
+                  onSelect={setStockSupplier}
+                />
+              </div>
+            )}
 
             {!isLoadingProducts && products.length > 0 && (
               <div className="filter-band-footer">
@@ -2466,7 +2102,14 @@ export function InventoryView({
                                 size="thumb"
                               />
                               <div className="cell-product-name">
-                                <strong>{product.name}</strong>
+                                <button
+                                  type="button"
+                                  className="link-btn-plain"
+                                  onClick={() => setDetailProductId(product.id)}
+                                  title="Ver ficha completa e historial de compras"
+                                >
+                                  <strong>{product.name}</strong>
+                                </button>
                                 <div className="cell-badges">
                                   {product.brand && (
                                     <span className="pill pill--brand">
@@ -2502,7 +2145,7 @@ export function InventoryView({
                               </div>
                             </div>
                           </td>
-                          <td>{CATEGORY_LABELS[product.category]}</td>
+                          <td>{getCategoryLabel(product.category)}</td>
                           <td
                             className={`col-num price-strong ${
                               status === 'negative'
@@ -2525,22 +2168,22 @@ export function InventoryView({
                                 product.pricingMode
                               )}
                               {product.minStockAmount === null
-                                ? ' (predet.)'
+                                ? ' (por defecto)'
                                 : ''}
                             </div>
                           </td>
                           <td>
                             {status === 'negative' ? (
                               <span className="pill pill--danger">
-                                Negativo
+                                Por revisar
                               </span>
                             ) : status === 'empty' ? (
                               <span className="pill pill--warning">
-                                Sin stock
+                                Agotado
                               </span>
                             ) : status === 'low' ? (
                               <span className="pill pill--warning">
-                                Stock bajo
+                                Queda poco
                               </span>
                             ) : (
                               <span className="pill pill--success">OK</span>
@@ -2570,12 +2213,15 @@ export function InventoryView({
                                         : 'btn--secondary'
                                     } btn--sm`}
                                     onClick={() =>
-                                      handleStartQuickSinglePurchase(product)
+                                      handleStartNewInvoice(
+                                        product.supplierName,
+                                        [product.id]
+                                      )
                                     }
-                                    title={`Ingresar compra de ${product.name}`}
+                                    title={`Agregar ${product.name} a una nueva factura`}
                                   >
                                     <PlusIcon size={14} />
-                                    <span>Comprar</span>
+                                    <span>Pedir</span>
                                   </button>
                                   <button
                                     type="button"
@@ -2611,7 +2257,22 @@ export function InventoryView({
             isLoadingHistory={isLoadingHistory}
             adjustments={stockAdjustments}
           />
+
+          <MermaHistorySection
+            isLoadingHistory={isLoadingHistory}
+            mermaEntries={mermaEntries}
+          />
         </>
+      )}
+
+      {/* SUB-VIEW 4: ENVASES RETORNABLES */}
+      {subTab === 'returnables' && (
+        <Suspense fallback={null}>
+          <ReturnablesPanel
+            activeOperator={activeOperator}
+            onRequestOperatorPin={onRequestOperatorPin}
+          />
+        </Suspense>
       )}
 
       <ConfirmModal
@@ -2639,12 +2300,57 @@ export function InventoryView({
         }}
       />
 
+      {breadModalOpen && (
+        <Suspense fallback={null}>
+          <BreadPricingModal
+            open={breadModalOpen}
+            initialTab="delivery"
+            activeOperator={activeOperator}
+            onRequestOperatorPin={onRequestOperatorPin}
+            onProductsBatchUpdated={onProductsBatchUpdated}
+            onProductsChanged={async () => {
+              setSuppliersRefreshToken((prev) => prev + 1);
+              await Promise.all([onProductsChanged(), loadHistory()]);
+            }}
+            onClose={() => setBreadModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {feriaModalOpen && (
+        <Suspense fallback={null}>
+          <FeriaPricingModal
+            open={feriaModalOpen}
+            initialTab="receive"
+            products={products}
+            activeOperator={activeOperator}
+            onRequestOperatorPin={onRequestOperatorPin}
+            onProductsBatchUpdated={onProductsBatchUpdated}
+            onProductCreated={onProductUpdated}
+            onProductsChanged={async () => {
+              setSuppliersRefreshToken((prev) => prev + 1);
+              await Promise.all([onProductsChanged(), loadHistory()]);
+            }}
+            onClose={() => setFeriaModalOpen(false)}
+          />
+        </Suspense>
+      )}
+
       <StockAdjustmentModal
         open={adjustingProduct !== null}
         product={adjustingProduct}
         activeOperator={activeOperator}
         onSubmit={handleAdjustStockSubmit}
         onClose={() => setAdjustingProduct(null)}
+      />
+
+      <ProductDetailModal
+        product={detailProduct}
+        onClose={() => setDetailProductId(null)}
+        onOrderProduct={(prod) =>
+          handleStartNewInvoice(prod.supplierName, [prod.id])
+        }
+        onAdjustStock={(prod) => handleOpenAdjustModal(prod)}
       />
     </section>
   );

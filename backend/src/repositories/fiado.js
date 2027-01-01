@@ -109,6 +109,18 @@ function mapCustomerRow(
       row.nickname_or_note === null ? null : String(row.nickname_or_note),
     phone: row.phone === null ? null : String(row.phone),
     creditLimitClp,
+    clientType:
+      row.client_type === null || row.client_type === undefined
+        ? 'vecino'
+        : String(row.client_type),
+    authorizedBuyers:
+      row.authorized_buyers === null || row.authorized_buyers === undefined
+        ? null
+        : String(row.authorized_buyers),
+    paymentDayNote:
+      row.payment_day_note === null || row.payment_day_note === undefined
+        ? null
+        : String(row.payment_day_note),
     active: Number(row.active) === 1,
     createdAt: String(row.created_at),
     ...metrics,
@@ -120,6 +132,10 @@ function mapLedgerRow(row, runningBalanceClp, saleItems = []) {
     id: Number(row.id),
     customerId: Number(row.customer_id),
     entryType: String(row.entry_type),
+    paymentMethod:
+      row.payment_method === null || row.payment_method === undefined
+        ? 'cash'
+        : String(row.payment_method),
     amountClp: Number(row.amount_clp),
     runningBalanceClp,
     saleId: row.sale_id === null ? null : Number(row.sale_id),
@@ -161,6 +177,9 @@ export function listFiadoCustomers(
         nickname_or_note,
         phone,
         credit_limit_clp,
+        client_type,
+        authorized_buyers,
+        payment_day_note,
         active,
         created_at
       FROM fiado_customers
@@ -185,6 +204,7 @@ export function listFiadoCustomers(
         fl.id,
         fl.customer_id,
         fl.entry_type,
+        fl.payment_method,
         fl.amount_clp,
         fl.created_at
       FROM fiado_ledger fl
@@ -229,7 +249,13 @@ export function listFiadoCustomers(
       const phoneMatch =
         customer.phone !== null &&
         customer.phone.toLowerCase().includes(normalizedQuery);
-      return nameMatch || noteMatch || phoneMatch;
+      const authMatch =
+        customer.authorizedBuyers !== null &&
+        normalizeSearchText(customer.authorizedBuyers).includes(normalizedQuery);
+      const payDayMatch =
+        customer.paymentDayNote !== null &&
+        normalizeSearchText(customer.paymentDayNote).includes(normalizedQuery);
+      return nameMatch || noteMatch || phoneMatch || authMatch || payDayMatch;
     });
   }
 
@@ -263,6 +289,9 @@ export function getFiadoCustomerById(
         nickname_or_note,
         phone,
         credit_limit_clp,
+        client_type,
+        authorized_buyers,
+        payment_day_note,
         active,
         created_at
       FROM fiado_customers
@@ -306,9 +335,12 @@ export function createFiadoCustomer(db, input) {
           nickname_or_note,
           phone,
           credit_limit_clp,
+          client_type,
+          authorized_buyers,
+          payment_day_note,
           active,
           created_at
-        ) VALUES (?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         `
       )
       .run(
@@ -316,6 +348,9 @@ export function createFiadoCustomer(db, input) {
         input.nicknameOrNote,
         input.phone,
         input.creditLimitClp,
+        input.clientType ?? 'vecino',
+        input.authorizedBuyers ?? null,
+        input.paymentDayNote ?? null,
         input.active,
         now
       );
@@ -354,6 +389,9 @@ export function updateFiadoCustomer(db, customerId, input) {
         nickname_or_note = ?,
         phone = ?,
         credit_limit_clp = ?,
+        client_type = ?,
+        authorized_buyers = ?,
+        payment_day_note = ?,
         active = ?
       WHERE id = ? AND deleted_at IS NULL
       `
@@ -362,6 +400,9 @@ export function updateFiadoCustomer(db, customerId, input) {
       input.nicknameOrNote,
       input.phone,
       input.creditLimitClp,
+      input.clientType ?? 'vecino',
+      input.authorizedBuyers ?? null,
+      input.paymentDayNote ?? null,
       input.active,
       customerId
     );
@@ -427,13 +468,34 @@ export function deleteFiadoCustomer(db, customerId, { operatorId }) {
       throw new HttpError(404, 'Vecino no encontrado.');
     }
 
-    const ledgerCountRow = db
+    const ledgerStatsRow = db
       .prepare(
-        'SELECT COUNT(*) AS count FROM fiado_ledger WHERE customer_id = ?'
+        `
+        SELECT
+          COUNT(*) AS count,
+          COALESCE(SUM(amount_clp), 0) AS balance
+        FROM fiado_ledger
+        WHERE customer_id = ?
+        `
       )
       .get(customerId);
 
-    if (Number(ledgerCountRow?.count ?? 0) > 0) {
+    const ledgerCount = Number(ledgerStatsRow?.count ?? 0);
+    const currentBalanceClp = Number(ledgerStatsRow?.balance ?? 0);
+
+    if (currentBalanceClp !== 0) {
+      const formattedBalance = `$${Math.abs(currentBalanceClp).toLocaleString('es-CL')}`;
+      const balanceLabel =
+        currentBalanceClp > 0
+          ? `saldo pendiente de ${formattedBalance}`
+          : `saldo a favor de ${formattedBalance}`;
+      throw new HttpError(
+        409,
+        `No se puede eliminar a "${existing.name}" mientras mantenga un ${balanceLabel}. Registre un abono o ajuste para dejar la libreta en $0, o use "Desactivar" para pausar nuevos fiados sin perder el saldo.`
+      );
+    }
+
+    if (ledgerCount > 0) {
       db.prepare(
         `
         UPDATE fiado_customers
@@ -473,6 +535,9 @@ export function getFiadoCustomerLedger(
         nickname_or_note,
         phone,
         credit_limit_clp,
+        client_type,
+        authorized_buyers,
+        payment_day_note,
         active,
         created_at
       FROM fiado_customers
@@ -492,6 +557,7 @@ export function getFiadoCustomerLedger(
         fl.id,
         fl.customer_id,
         fl.entry_type,
+        fl.payment_method,
         fl.amount_clp,
         fl.sale_id,
         fl.operator_id,
@@ -570,7 +636,7 @@ export function getFiadoCustomerLedger(
  */
 export function createFiadoEntry(
   db,
-  { customerId, entryType, amountClp, operatorId, note }
+  { customerId, entryType, amountClp, operatorId, note, paymentMethod = 'cash' }
 ) {
   const now = new Date().toISOString();
 
@@ -602,17 +668,19 @@ export function createFiadoEntry(
         INSERT INTO fiado_ledger (
           customer_id,
           entry_type,
+          payment_method,
           amount_clp,
           sale_id,
           operator_id,
           note,
           created_at
-        ) VALUES (?, ?, ?, NULL, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)
         `
       )
       .run(
         customerId,
         entryType,
+        entryType === 'payment' ? paymentMethod : 'cash',
         signedAmountClp,
         operator.id,
         note,
@@ -629,6 +697,7 @@ export function createFiadoEntry(
           fl.id,
           fl.customer_id,
           fl.entry_type,
+          fl.payment_method,
           fl.amount_clp,
           fl.sale_id,
           fl.operator_id,

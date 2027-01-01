@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { verifyOperatorPin } from '../api/operators';
 import { useAppConfig } from '../context/AppConfigContext';
 import type { Operator } from '../types/domain';
+import { animateModalEntrance, animateShake } from '../utils/motion';
 import { useModalDialog } from '../utils/useModalDialog';
 import { LockIcon } from './Icons';
 
@@ -35,7 +36,14 @@ export function OperatorPinModal({
 
   const submittingRef = useRef(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const pinInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      animateModalEntrance(backdropRef.current, dialogRef.current);
+    }
+  }, [open]);
   const refocusTimerRef = useRef<number | null>(null);
   const wasOpenRef = useRef(false);
 
@@ -56,11 +64,19 @@ export function OperatorPinModal({
       return;
     }
 
-    const defaultId =
-      currentOperator &&
-      operators.some((operator) => operator.id === currentOperator.id)
-        ? currentOperator.id
-        : (operators[0]?.id ?? null);
+    // Never pre-select the person who is already logged in when switching operators.
+    // With 2 active operators, auto-select the other person; with 3+, ask them to tap their name.
+    let defaultId: number | null = null;
+    if (currentOperator) {
+      const others = operators.filter(
+        (operator) => operator.id !== currentOperator.id
+      );
+      defaultId = others.length === 1 ? others[0].id : null;
+    } else if (operators.length === 1) {
+      defaultId = operators[0].id;
+    } else {
+      defaultId = null;
+    }
 
     setSelectedOperatorId(defaultId);
     setPin('');
@@ -75,19 +91,29 @@ export function OperatorPinModal({
       return;
     }
     if (
-      selectedOperatorId === null ||
+      selectedOperatorId !== null &&
       !operators.some((operator) => operator.id === selectedOperatorId)
     ) {
-      setSelectedOperatorId(operators[0]?.id ?? null);
+      setSelectedOperatorId(operators.length === 1 ? operators[0].id : null);
     }
   }, [open, operators, selectedOperatorId]);
+
+  useEffect(() => {
+    if (!open || selectedOperatorId === null || isVerifying) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      pinInputRef.current?.focus();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [open, selectedOperatorId, isVerifying]);
 
   useModalDialog({
     open,
     busy: isVerifying,
     onClose,
     dialogRef,
-    initialFocusRef: pinInputRef,
+    initialFocusRef: selectedOperatorId !== null ? pinInputRef : undefined,
   });
 
   if (!open) {
@@ -97,13 +123,63 @@ export function OperatorPinModal({
   const selectedOperator =
     operators.find((operator) => operator.id === selectedOperatorId) ?? null;
 
+  const submitPin = async (
+    operatorId: number | null,
+    candidatePin: string
+  ) => {
+    if (submittingRef.current) {
+      return;
+    }
+
+    if (operatorId === null) {
+      setErrorMessage('Seleccione un operador primero.');
+      return;
+    }
+
+    if (candidatePin.length !== pinLength) {
+      setErrorMessage(`Ingrese los ${pinLength} dígitos del PIN.`);
+      return;
+    }
+
+    submittingRef.current = true;
+    setIsVerifying(true);
+    setErrorMessage(null);
+
+    try {
+      const verified = await verifyOperatorPin(operatorId, candidatePin);
+      onAuthenticated(verified);
+      onClose();
+    } catch (error) {
+      setErrorMessage(
+        error instanceof Error ? error.message : 'No se pudo verificar el PIN.'
+      );
+      setPin('');
+      animateShake(dialogRef.current);
+      if (refocusTimerRef.current !== null) {
+        window.clearTimeout(refocusTimerRef.current);
+      }
+      refocusTimerRef.current = window.setTimeout(() => {
+        refocusTimerRef.current = null;
+        pinInputRef.current?.focus();
+      }, 20);
+    } finally {
+      submittingRef.current = false;
+      setIsVerifying(false);
+    }
+  };
+
   const handleDigitClick = (digit: string) => {
-    if (isVerifying) {
+    if (isVerifying || pin.length >= pinLength) {
       return;
     }
     setErrorMessage(null);
-    setPin((prev) => (prev.length < pinLength ? `${prev}${digit}` : prev));
-    pinInputRef.current?.focus();
+    const nextPin = `${pin}${digit}`;
+    setPin(nextPin);
+    if (nextPin.length === pinLength && selectedOperatorId !== null) {
+      void submitPin(selectedOperatorId, nextPin);
+    } else {
+      pinInputRef.current?.focus();
+    }
   };
 
   const handleBackspace = () => {
@@ -126,48 +202,16 @@ export function OperatorPinModal({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (submittingRef.current) {
-      return;
-    }
-
-    if (selectedOperatorId === null) {
-      setErrorMessage('Seleccione un operador primero.');
-      return;
-    }
-
-    if (pin.length !== pinLength) {
-      setErrorMessage(`Ingrese los ${pinLength} dígitos del PIN.`);
-      return;
-    }
-
-    submittingRef.current = true;
-    setIsVerifying(true);
-    setErrorMessage(null);
-
-    try {
-      const verified = await verifyOperatorPin(selectedOperatorId, pin);
-      onAuthenticated(verified);
-      onClose();
-    } catch (error) {
-      setErrorMessage(
-        error instanceof Error ? error.message : 'No se pudo verificar el PIN.'
-      );
-      setPin('');
-      if (refocusTimerRef.current !== null) {
-        window.clearTimeout(refocusTimerRef.current);
-      }
-      refocusTimerRef.current = window.setTimeout(() => {
-        refocusTimerRef.current = null;
-        pinInputRef.current?.focus();
-      }, 20);
-    } finally {
-      submittingRef.current = false;
-      setIsVerifying(false);
-    }
+    await submitPin(selectedOperatorId, pin);
   };
+
+  const isOnlyDefaultAdmin =
+    operators.length === 1 &&
+    operators[0].name.trim().toLowerCase() === 'admin';
 
   return (
     <div
+      ref={backdropRef}
       className="modal-backdrop"
       role="presentation"
       onClick={() => {
@@ -193,7 +237,7 @@ export function OperatorPinModal({
               <LockIcon size={18} />
             </span>
             <h2 id="operator-pin-modal-title" className="modal-title">
-              {currentOperator ? 'Cambiar operador' : 'Ingresar PIN de operador'}
+              {currentOperator ? 'Cambiar persona' : '¿Quién atiende?'}
             </h2>
           </div>
           <button
@@ -212,6 +256,14 @@ export function OperatorPinModal({
           </div>
         )}
 
+        {isOnlyDefaultAdmin && (
+          <div className="alert alert--info alert--compact" role="note">
+            Primer ingreso: use el PIN inicial <strong>0000</strong>. Luego puede
+            crear a cada persona con su propio PIN en{' '}
+            <strong>Caja y Negocio → Configuración</strong>.
+          </div>
+        )}
+
         {operators.length === 0 ? (
           <div className="alert alert--error" role="alert">
             No hay operadores activos cargados. Verifique la conexión con el servidor local.
@@ -222,7 +274,7 @@ export function OperatorPinModal({
             className="form-stack"
           >
             <div className="field">
-              <span className="field-label">1. Seleccione quién atiende</span>
+              <span className="field-label">1. Toque su nombre</span>
               <div className="operator-grid">
                 {operators.map((operator) => {
                   const isSelected = selectedOperatorId === operator.id;
@@ -243,7 +295,7 @@ export function OperatorPinModal({
                     >
                       <span className="operator-tile-name">{operator.name}</span>
                       {currentOperator?.id === operator.id && (
-                        <span className="pill pill--info">En turno</span>
+                        <span className="pill pill--info">Turno actual</span>
                       )}
                     </button>
                   );
@@ -254,11 +306,15 @@ export function OperatorPinModal({
             <div className="field">
               <div className="field-label-row">
                 <label htmlFor="operator-pin-input" className="field-label">
-                  2. Ingrese su PIN de {pinLength} dígitos
+                  2. Escriba sus {pinLength} números
                 </label>
-                {selectedOperator && (
+                {selectedOperator ? (
                   <span className="pill pill--info pin-target-pill">
                     Para: {selectedOperator.name}
+                  </span>
+                ) : (
+                  <span className="pill pill--warning pin-target-pill">
+                    Toque su nombre arriba
                   </span>
                 )}
               </div>
@@ -277,9 +333,19 @@ export function OperatorPinModal({
                     .slice(0, pinLength);
                   setPin(digitsOnly);
                   setErrorMessage(null);
+                  if (
+                    digitsOnly.length === pinLength &&
+                    selectedOperatorId !== null
+                  ) {
+                    void submitPin(selectedOperatorId, digitsOnly);
+                  }
                 }}
-                placeholder={'•'.repeat(pinLength)}
-                disabled={isVerifying}
+                placeholder={
+                  selectedOperator
+                    ? '•'.repeat(pinLength)
+                    : 'Elija su nombre primero'
+                }
+                disabled={isVerifying || selectedOperator === null}
               />
 
               <div className="pin-dots" aria-hidden="true">
@@ -305,7 +371,11 @@ export function OperatorPinModal({
                   type="button"
                   className="btn btn--secondary pin-key"
                   onClick={() => handleDigitClick(digit)}
-                  disabled={isVerifying || pin.length >= pinLength}
+                  disabled={
+                    isVerifying ||
+                    selectedOperator === null ||
+                    pin.length >= pinLength
+                  }
                 >
                   {digit}
                 </button>
@@ -322,7 +392,11 @@ export function OperatorPinModal({
                 type="button"
                 className="btn btn--secondary pin-key"
                 onClick={() => handleDigitClick('0')}
-                disabled={isVerifying || pin.length >= pinLength}
+                disabled={
+                  isVerifying ||
+                  selectedOperator === null ||
+                  pin.length >= pinLength
+                }
               >
                 0
               </button>
@@ -360,7 +434,7 @@ export function OperatorPinModal({
                   pin.length !== pinLength
                 }
               >
-                {isVerifying ? 'Verificando…' : 'Activar operador'}
+                {isVerifying ? 'Revisando…' : 'Entrar'}
               </button>
             </div>
           </form>

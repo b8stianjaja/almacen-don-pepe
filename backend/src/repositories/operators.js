@@ -260,9 +260,12 @@ function operatorHasAuditHistory(db, operatorId) {
     .prepare(
       `
       SELECT
-        EXISTS(SELECT 1 FROM sales_log WHERE operator_id = ?) AS has_sales,
+        EXISTS(SELECT 1 FROM sales_log WHERE operator_id = ? OR voided_by_operator_id = ?) AS has_sales,
         EXISTS(SELECT 1 FROM fiado_ledger WHERE operator_id = ?) AS has_fiado,
-        EXISTS(SELECT 1 FROM purchases WHERE operator_id = ?) AS has_purchases,
+        EXISTS(
+          SELECT 1 FROM purchases
+          WHERE operator_id = ? OR paid_by_operator_id = ?
+        ) AS has_purchases,
         EXISTS(SELECT 1 FROM merma_log WHERE operator_id = ?) AS has_merma,
         EXISTS(SELECT 1 FROM stock_adjustments WHERE operator_id = ?) AS has_adjustments,
         EXISTS(SELECT 1 FROM cash_closes WHERE operator_id = ?) AS has_cash_closes,
@@ -272,10 +275,55 @@ function operatorHasAuditHistory(db, operatorId) {
         ) AS has_products,
         EXISTS(SELECT 1 FROM fiado_customers WHERE deleted_by_operator_id = ?) AS has_fiado_deletes,
         EXISTS(SELECT 1 FROM operators WHERE deleted_by_operator_id = ?) AS has_operator_deletes,
-        EXISTS(SELECT 1 FROM store_settings WHERE updated_by_operator_id = ?) AS has_settings
+        EXISTS(SELECT 1 FROM store_settings WHERE updated_by_operator_id = ?) AS has_settings,
+        EXISTS(
+          SELECT 1 FROM product_categories
+          WHERE created_by_operator_id = ? OR updated_by_operator_id = ?
+        ) AS has_categories,
+        EXISTS(SELECT 1 FROM bread_price_history WHERE operator_id = ?) AS has_bread_pricing,
+        EXISTS(SELECT 1 FROM returnable_bottle_ledger WHERE operator_id = ?) AS has_returnables,
+        EXISTS(
+          SELECT 1 FROM cash_movements
+          WHERE operator_id = ? OR voided_by_operator_id = ?
+        ) AS has_cash_movements,
+        EXISTS(
+          SELECT 1 FROM shift_handovers
+          WHERE outgoing_operator_id = ? OR incoming_operator_id = ?
+        ) AS has_shift_handovers,
+        EXISTS(
+          SELECT 1 FROM calendar_events
+          WHERE created_by_operator_id = ? OR updated_by_operator_id = ? OR completed_by_operator_id = ?
+        ) AS has_calendar_events,
+        EXISTS(SELECT 1 FROM calendar_day_notes WHERE updated_by_operator_id = ?) AS has_calendar_notes,
+        EXISTS(
+          SELECT 1 FROM suppliers
+          WHERE created_by_operator_id = ? OR updated_by_operator_id = ?
+        ) AS has_suppliers,
+        EXISTS(
+          SELECT 1 FROM supplier_orders
+          WHERE created_by_operator_id = ? OR updated_by_operator_id = ?
+        ) AS has_supplier_orders
       `
     )
     .get(
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
+      operatorId,
       operatorId,
       operatorId,
       operatorId,
@@ -299,7 +347,16 @@ function operatorHasAuditHistory(db, operatorId) {
     Number(row?.has_products ?? 0) === 1 ||
     Number(row?.has_fiado_deletes ?? 0) === 1 ||
     Number(row?.has_operator_deletes ?? 0) === 1 ||
-    Number(row?.has_settings ?? 0) === 1
+    Number(row?.has_settings ?? 0) === 1 ||
+    Number(row?.has_categories ?? 0) === 1 ||
+    Number(row?.has_bread_pricing ?? 0) === 1 ||
+    Number(row?.has_returnables ?? 0) === 1 ||
+    Number(row?.has_cash_movements ?? 0) === 1 ||
+    Number(row?.has_shift_handovers ?? 0) === 1 ||
+    Number(row?.has_calendar_events ?? 0) === 1 ||
+    Number(row?.has_calendar_notes ?? 0) === 1 ||
+    Number(row?.has_suppliers ?? 0) === 1 ||
+    Number(row?.has_supplier_orders ?? 0) === 1
   );
 }
 

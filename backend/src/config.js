@@ -97,6 +97,7 @@ export const config = Object.freeze({
   runtimeStatePath: resolve(resolvedDataDir, 'server-runtime.json'),
   frontendDistDir: resolvedFrontendDistDir,
   seedSampleData: parseBooleanEnv(process.env.SEED_SAMPLE_DATA, false),
+  seedBaseBread: parseBooleanEnv(process.env.SEED_BASE_BREAD, false),
   sqliteBusyTimeoutMs: parsePositiveIntEnv(
     process.env.SQLITE_BUSY_TIMEOUT_MS,
     DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
@@ -105,7 +106,7 @@ export const config = Object.freeze({
   sqliteCacheSizeKb: DEFAULT_SQLITE_CACHE_SIZE_KB,
   shutdownTimeoutMs: 5000,
   httpHeadersTimeoutMs: 10000,
-  httpRequestTimeoutMs: 15000,
+  httpRequestTimeoutMs: 60000,
   storeName: process.env.STORE_NAME?.trim() || DEFAULT_STORE_NAME,
   storeSubtitle: process.env.STORE_SUBTITLE?.trim() || DEFAULT_STORE_SUBTITLE,
   storeLocale: process.env.STORE_LOCALE?.trim() || DEFAULT_STORE_LOCALE,

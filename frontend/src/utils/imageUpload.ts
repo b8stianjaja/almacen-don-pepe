@@ -88,8 +88,85 @@ export async function prepareProductImageDataUrl(file: File): Promise<string> {
     return canvas.toDataURL('image/webp', OUTPUT_QUALITY);
   }
 
-  ctx.fillStyle = '#fcfaf6';
+  ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, targetWidth, targetHeight);
   ctx.drawImage(image, 0, 0, targetWidth, targetHeight);
   return canvas.toDataURL('image/jpeg', OUTPUT_QUALITY);
+}
+
+const MAX_LOGO_WIDTH_PX = 960;
+const MAX_LOGO_HEIGHT_PX = 360;
+const MAX_PNG_LOGO_DATA_URL_LENGTH = 2_400_000; // ~1.8 MB decoded binary
+
+/**
+ * Validates and resizes a local store logo file (max 960x360) preserving PNG transparency
+ * for sharp rendering inside the centered topbar and printed A4 bread price sheets.
+ */
+export async function prepareStoreLogoDataUrl(file: File): Promise<string> {
+  const normalizedType = file.type.toLowerCase();
+  if (!ALLOWED_MIME_TYPES.has(normalizedType)) {
+    throw new Error(
+      'Formato no compatible. Seleccione un logo PNG, JPG o WebP.'
+    );
+  }
+
+  if (file.size === 0) {
+    throw new Error('El archivo del logo está vacío.');
+  }
+
+  if (file.size > MAX_INPUT_FILE_BYTES) {
+    throw new Error(
+      'El logo seleccionado supera los 12 MB. Use una imagen más liviana.'
+    );
+  }
+
+  const rawDataUrl = await readFileAsDataUrl(file);
+  const image = await loadImageElement(rawDataUrl);
+
+  const srcWidth = image.naturalWidth || image.width;
+  const srcHeight = image.naturalHeight || image.height;
+  if (srcWidth <= 0 || srcHeight <= 0) {
+    throw new Error('No se pudieron leer las dimensiones del logo.');
+  }
+
+  const scale = Math.min(
+    1,
+    MAX_LOGO_WIDTH_PX / srcWidth,
+    MAX_LOGO_HEIGHT_PX / srcHeight
+  );
+  const targetWidth = Math.max(1, Math.round(srcWidth * scale));
+  const targetHeight = Math.max(1, Math.round(srcHeight * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetWidth;
+  canvas.height = targetHeight;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return rawDataUrl;
+  }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const isTransparentFriendly =
+    normalizedType === 'image/png' || normalizedType === 'image/webp';
+  if (isTransparentFriendly) {
+    ctx.clearRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(image, 0, 0, targetWidth, targetHeight);
+    const pngDataUrl = canvas.toDataURL('image/png');
+    if (pngDataUrl.length <= MAX_PNG_LOGO_DATA_URL_LENGTH) {
+      return pngDataUrl;
+    }
+    const webpDataUrl = canvas.toDataURL('image/webp', 0.94);
+    if (webpDataUrl.startsWith('data:image/webp')) {
+      return webpDataUrl;
+    }
+    return pngDataUrl;
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, targetWidth, targetHeight);
+  ctx.drawImage(image, 0, 0, targetWidth, targetHeight);
+  return canvas.toDataURL('image/jpeg', 0.9);
 }

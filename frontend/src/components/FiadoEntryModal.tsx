@@ -3,9 +3,11 @@ import { useAppConfig } from '../context/AppConfigContext';
 import type {
   CreateFiadoEntryPayload,
   FiadoCustomer,
+  FiadoPaymentMethod,
   Operator,
 } from '../types/domain';
 import {
+  FIADO_PAYMENT_METHOD_LABELS,
   formatClp,
   formatFiadoBalanceLabel,
   formatSignedClp,
@@ -38,6 +40,8 @@ export function FiadoEntryModal({
   const paymentPresets = storeConfig.presets.paymentPresets;
   const [amountInput, setAmountInput] = useState('');
   const [direction, setDirection] = useState<AdjustmentDirection>('decrease');
+  const [paymentMethod, setPaymentMethod] =
+    useState<FiadoPaymentMethod>('cash');
   const [note, setNote] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -54,6 +58,7 @@ export function FiadoEntryModal({
 
     setAmountInput('');
     setDirection('decrease');
+    setPaymentMethod('cash');
     setNote('');
     setErrorMessage(null);
     setConfirmOpen(false);
@@ -140,6 +145,7 @@ export function FiadoEntryModal({
       customerId: customer.id,
       operatorId: operator.id,
       entryType: mode,
+      ...(mode === 'payment' ? { paymentMethod } : {}),
       amountClp:
         mode === 'payment' ? parsedPositiveAmount : signedDeltaClp,
       note: note.trim() === '' ? null : note.trim(),
@@ -170,7 +176,9 @@ export function FiadoEntryModal({
     mode === 'payment'
       ? `Se registrará un abono de ${formatClp(
           parsedPositiveAmount ?? 0
-        )} para ${customer.name} (operador: ${operator.name}). El saldo pasará de ${formatFiadoBalanceLabel(
+        )} (${FIADO_PAYMENT_METHOD_LABELS[paymentMethod]}${
+          paymentMethod === 'cash' ? ' — entra al cajón' : ' — no entra al cajón'
+        }) para ${customer.name} (operador: ${operator.name}). El saldo pasará de ${formatFiadoBalanceLabel(
           customer.currentBalanceClp
         )} a ${formatFiadoBalanceLabel(projectedBalanceClp)}.${
           isOverpayment
@@ -206,9 +214,7 @@ export function FiadoEntryModal({
         >
           <div className="modal-header">
             <h2 id="fiado-entry-modal-title" className="modal-title">
-              {mode === 'payment'
-                ? 'Registrar abono'
-                : 'Registrar ajuste compensatorio'}
+              {mode === 'payment' ? 'Recibir abono' : 'Corregir monto'}
             </h2>
             <button
               type="button"
@@ -238,8 +244,7 @@ export function FiadoEntryModal({
           </div>
 
           <div className="immutable-notice immutable-notice--compact">
-            Libreta inmutable: una vez confirmado, este registro no se puede
-            modificar ni eliminar.
+            Por seguridad, una vez guardado no se puede borrar ni cambiar.
           </div>
 
           <form
@@ -249,6 +254,56 @@ export function FiadoEntryModal({
             {errorMessage && (
               <div className="alert alert--error" role="alert">
                 {errorMessage}
+              </div>
+            )}
+
+            {mode === 'payment' && (
+              <div className="field">
+                <span className="field-label">¿Cómo pagó el vecino?</span>
+                <div
+                  className="segmented-control segmented-control--tight"
+                  role="tablist"
+                  aria-label="Medio de pago del abono"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={paymentMethod === 'cash'}
+                    className={`segmented-btn ${
+                      paymentMethod === 'cash' ? 'segmented-btn--active' : ''
+                    }`}
+                    onClick={() => setPaymentMethod('cash')}
+                    disabled={isSaving}
+                  >
+                    Efectivo (cajón)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={paymentMethod === 'transfer'}
+                    className={`segmented-btn ${
+                      paymentMethod === 'transfer'
+                        ? 'segmented-btn--active'
+                        : ''
+                    }`}
+                    onClick={() => setPaymentMethod('transfer')}
+                    disabled={isSaving}
+                  >
+                    Transferencia (banco)
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={paymentMethod === 'card'}
+                    className={`segmented-btn ${
+                      paymentMethod === 'card' ? 'segmented-btn--active' : ''
+                    }`}
+                    onClick={() => setPaymentMethod('card')}
+                    disabled={isSaving}
+                  >
+                    Tarjeta
+                  </button>
+                </div>
               </div>
             )}
 

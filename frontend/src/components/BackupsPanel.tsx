@@ -318,12 +318,12 @@ export function BackupsPanel({
           aria-label="Salud del almacenamiento local"
         >
           <div className="metric-cell metric-cell--brand">
-            <span className="kpi-label">Base de datos local</span>
+            <span className="kpi-label">Tamaño de sus datos</span>
             <strong className="kpi-value">
               {formatBytes(storageStats.dbSizeBytes)}
             </strong>
             <span className="reports-kpi-meta">
-              SQLite WAL · guardado automático
+              Guardado automáticamente en este computador
             </span>
           </div>
 
@@ -334,38 +334,38 @@ export function BackupsPanel({
                 : 'metric-cell--success'
             }`}
           >
-            <span className="kpi-label">Fotos de productos guardadas</span>
+            <span className="kpi-label">Fotos guardadas</span>
             <strong className="kpi-value tabular-nums">
               {storageStats.productImagesCount}
             </strong>
             <span className="reports-kpi-meta tabular-nums">
-              {formatBytes(storageStats.productImagesTotalBytes)} en disco
+              {formatBytes(storageStats.productImagesTotalBytes)}
               {storageStats.missingImageFilesCount > 0
                 ? ` · ${storageStats.missingImageFilesCount} faltantes`
-                : ' · persistentes entre reinicios'}
+                : ' · protegidas en este equipo'}
             </span>
           </div>
 
           <div className="metric-cell">
-            <span className="kpi-label">Respaldo diario automático</span>
+            <span className="kpi-label">Copias diarias automáticas</span>
             <strong className="kpi-value tabular-nums">
               {storageStats.autoBackupsCount}{' '}
               {storageStats.autoBackupsCount === 1 ? 'día' : 'días'}
             </strong>
             <span className="reports-kpi-meta">
               {storageStats.latestAutoBackupAt
-                ? `Último: ${formatChileShortDateTime(storageStats.latestAutoBackupAt)}`
-                : 'Se crea automáticamente al iniciar'}
+                ? `Última: ${formatChileShortDateTime(storageStats.latestAutoBackupAt)}`
+                : 'Se crea sola cada día al abrir'}
             </span>
           </div>
 
           <div className="metric-cell">
-            <span className="kpi-label">Respaldos manuales</span>
+            <span className="kpi-label">Copias manuales</span>
             <strong className="kpi-value tabular-nums">
               {storageStats.manualBackupsCount}
             </strong>
             <span className="reports-kpi-meta">
-              Copias locales en <code>data/backups/</code>
+              Guardadas en este computador
             </span>
           </div>
         </div>
@@ -375,34 +375,32 @@ export function BackupsPanel({
         <div className="sheet-header sheet-header--compact">
           <div>
             <h3 className="panel-heading">
-              Respaldos locales (base de datos y fotos)
+              Copias de seguridad
             </h3>
             <p className="panel-subtitle">
-              Use <strong>Respaldo completo (.zip con fotos)</strong> para
-              guardar en un pendrive tanto la base de datos como todas sus fotos
-              de productos en un solo archivo. También se crea una copia diaria
-              automática de la base de datos al iniciar el sistema.
+              Guarde una copia completa en su pendrive para proteger sus ventas,
+              productos, fotos y libreta de fiado.
             </p>
           </div>
           <div className="reports-toolbar-actions">
             <button
               type="button"
-              className="btn btn--primary"
+              className="btn btn--primary btn--lg"
               onClick={() => void handleDownloadFullZip()}
               disabled={
                 isExportingZip || isCreating || downloadingFilename !== null
               }
             >
-              <DownloadIcon size={17} />
+              <DownloadIcon size={18} />
               <span>
                 {isExportingZip
-                  ? 'Empaquetando .zip…'
-                  : 'Respaldo completo (.zip con fotos)'}
+                  ? 'Preparando copia…'
+                  : 'Guardar copia en pendrive (todo incluido)'}
               </span>
             </button>
             <button
               type="button"
-              className="btn btn--success"
+              className="btn btn--secondary"
               onClick={() => void handleCreateBackup()}
               disabled={
                 isCreating || isExportingZip || downloadingFilename !== null
@@ -410,21 +408,8 @@ export function BackupsPanel({
             >
               <ShieldCheckIcon size={17} />
               <span>
-                {isCreating ? 'Creando respaldo…' : 'Copia rápida (.db)'}
+                {isCreating ? 'Guardando…' : 'Guardar copia rápida'}
               </span>
-            </button>
-            <button
-              type="button"
-              className="btn btn--secondary btn--sm"
-              onClick={() => void loadBackups()}
-              disabled={
-                isLoading ||
-                isCreating ||
-                isExportingZip ||
-                downloadingFilename !== null
-              }
-            >
-              Actualizar lista
             </button>
           </div>
         </div>

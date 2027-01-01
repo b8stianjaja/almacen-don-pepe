@@ -1,24 +1,44 @@
 import { config } from './config.js';
 import { hashPin } from './utils/crypto.js';
+import { getStoreDayUtcBounds } from './utils/validation.js';
+
+const BASE_BREAD_SEEDED_KEY = 'base_bread_seeded';
+const BASE_BREAD_PRODUCTS = [
+  { name: 'Pan hallulla', salePriceClp: 250, costClp: 208 },
+  { name: 'Pan marraqueta', salePriceClp: 250, costClp: 208 },
+  { name: 'Pan coliza', salePriceClp: 250, costClp: 208 },
+];
 
 const INITIAL_PRODUCTS = [
   {
     name: 'Pan marraqueta',
     barcode: null,
     category: 'pan',
-    pricingMode: 'pan',
-    salePriceClp: 2200,
-    costClp: 1450,
+    pricingMode: 'unit',
+    salePriceClp: 250,
+    costClp: 208,
     quickAccess: 1,
+    usesBreadPricing: 1,
   },
   {
     name: 'Pan hallulla',
     barcode: null,
     category: 'pan',
-    pricingMode: 'pan',
-    salePriceClp: 2200,
-    costClp: 1450,
+    pricingMode: 'unit',
+    salePriceClp: 250,
+    costClp: 208,
     quickAccess: 1,
+    usesBreadPricing: 1,
+  },
+  {
+    name: 'Pan coliza',
+    barcode: null,
+    category: 'pan',
+    pricingMode: 'unit',
+    salePriceClp: 250,
+    costClp: 208,
+    quickAccess: 1,
+    usesBreadPricing: 1,
   },
   {
     name: 'Limones',
@@ -118,9 +138,10 @@ export function seedInitialProductsIfEmpty(db) {
         cost_clp,
         quick_access,
         active,
+        uses_bread_pricing,
         created_at,
         updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
     `);
 
     for (const item of INITIAL_PRODUCTS) {
@@ -132,6 +153,7 @@ export function seedInitialProductsIfEmpty(db) {
         item.salePriceClp,
         item.costClp,
         item.quickAccess,
+        item.usesBreadPricing ?? 0,
         now,
         now
       );
@@ -141,7 +163,11 @@ export function seedInitialProductsIfEmpty(db) {
     console.log(`[db] Seeded ${INITIAL_PRODUCTS.length} sample products.`);
     return true;
   } catch (error) {
-    db.exec('ROLLBACK;');
+    try {
+      db.exec('ROLLBACK;');
+    } catch (rollbackError) {
+      console.error('[db] Rollback failed in seedInitialProductsIfEmpty:', rollbackError);
+    }
     throw error;
   }
 }
@@ -182,7 +208,107 @@ export function seedDefaultOperatorIfEmpty(db) {
     );
     return true;
   } catch (error) {
-    db.exec('ROLLBACK;');
+    try {
+      db.exec('ROLLBACK;');
+    } catch (rollbackError) {
+      console.error('[db] Rollback failed in seedDefaultOperatorIfEmpty:', rollbackError);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Seeds the 3 base unit bread staples (Hallulla, Marraqueta, Coliza) at $250 c/u
+ * ONCE on first-time store launch when products is empty. Never re-seeds if later deleted.
+ * @param {import('node:sqlite').DatabaseSync} db
+ */
+export function seedBaseBreadProductsIfEmpty(db) {
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const flagRow = db
+      .prepare('SELECT value FROM store_settings WHERE key = ?')
+      .get(BASE_BREAD_SEEDED_KEY);
+    if (flagRow) {
+      db.exec('COMMIT;');
+      return false;
+    }
+
+    const now = new Date().toISOString();
+    const operatorRow = db
+      .prepare('SELECT id FROM operators WHERE active = 1 ORDER BY id ASC LIMIT 1')
+      .get();
+    const operatorId = operatorRow ? Number(operatorRow.id) : null;
+
+    const upsertSetting = db.prepare(`
+      INSERT INTO store_settings (key, value, updated_by_operator_id, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(key) DO UPDATE SET
+        value = excluded.value,
+        updated_by_operator_id = excluded.updated_by_operator_id,
+        updated_at = excluded.updated_at
+    `);
+
+    const countRow = db.prepare('SELECT COUNT(*) AS count FROM products').get();
+    if (Number(countRow?.count ?? 0) > 0) {
+      upsertSetting.run(BASE_BREAD_SEEDED_KEY, '1', operatorId, now);
+      db.exec('COMMIT;');
+      return false;
+    }
+
+    const businessDate = getStoreDayUtcBounds().businessDate;
+    const defaultSettings = [
+      ['bread_sale_price_unit_clp', '250'],
+      ['bread_cost_basis', 'dozen'],
+      ['bread_cost_input_clp', '2500'],
+      ['bread_units_per_kg', '10'],
+      ['bread_effective_date', businessDate],
+      [BASE_BREAD_SEEDED_KEY, '1'],
+    ];
+    for (const [key, value] of defaultSettings) {
+      upsertSetting.run(key, value, operatorId, now);
+    }
+
+    const insertBread = db.prepare(`
+      INSERT INTO products (
+        name,
+        barcode,
+        category,
+        pricing_mode,
+        sale_price_clp,
+        cost_clp,
+        stock_amount,
+        supplier_name,
+        quick_access,
+        active,
+        uses_bread_pricing,
+        updated_by_operator_id,
+        created_at,
+        updated_at
+      ) VALUES (?, NULL, 'pan', 'unit', ?, ?, 0, 'Panadería', 1, 1, 1, ?, ?, ?)
+    `);
+
+    for (const bread of BASE_BREAD_PRODUCTS) {
+      insertBread.run(
+        bread.name,
+        bread.salePriceClp,
+        bread.costClp,
+        operatorId,
+        now,
+        now
+      );
+    }
+
+    db.exec('COMMIT;');
+    console.log(
+      '[db] Seeded 3 base unit bread products for first-time store launch.'
+    );
+    return true;
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch (rollbackError) {
+      console.error('[db] Rollback failed in seedBaseBreadProductsIfEmpty:', rollbackError);
+    }
     throw error;
   }
 }

@@ -4,6 +4,7 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -32,7 +33,7 @@ function writeBatchFile(targetPath, content) {
 
 function buildLaunchServerVbsContent() {
   return `Option Explicit
-Dim shell, fso, scriptDir, nodeExe, serverJs, backendDir, dataDir, logFile, prevLog, cmd
+Dim shell, fso, scriptDir, nodeExe, serverJs, backendDir, rootDataParent, dataDir, logFile, prevLog, cmd
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
@@ -42,7 +43,11 @@ backendDir = scriptDir & "\\backend"
 serverJs = backendDir & "\\src\\server.js"
 dataDir = shell.ExpandEnvironmentStrings("%ALMACEN_DATA_DIR%")
 If dataDir = "" Or dataDir = "%ALMACEN_DATA_DIR%" Then
-  dataDir = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\\AlmacenDonPepe\\data"
+  rootDataParent = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%") & "\\AlmacenDonPepe"
+  If Not fso.FolderExists(rootDataParent) Then
+    fso.CreateFolder(rootDataParent)
+  End If
+  dataDir = rootDataParent & "\\data"
 End If
 If Not fso.FolderExists(dataDir) Then
   fso.CreateFolder(dataDir)
@@ -59,6 +64,7 @@ If fso.FileExists(logFile) Then
 End If
 On Error GoTo 0
 
+shell.Environment("Process")("SEED_BASE_BREAD") = "true"
 shell.CurrentDirectory = backendDir
 cmd = "cmd.exe /d /c """"" & nodeExe & """ """ & serverJs & """ >> """ & logFile & """ 2>&1"""
 shell.Run cmd, 0, False
@@ -190,6 +196,7 @@ set "SERVER_JS=%BACKEND_DIR%\\src\\server.js"
 set "LAUNCHER_VBS=%APP_DIR%\\launch-server.vbs"
 set "FRONTEND_DIST_DIR=%APP_DIR%\\frontend\\dist"
 set "ALMACEN_DATA_DIR=%LOCALAPPDATA%\\AlmacenDonPepe\\data"
+set "SEED_BASE_BREAD=true"
 set "PORT=${SERVER_PORT}"
 set "HEALTH_URL=http://127.0.0.1:%PORT%/api/health"
 set "APP_URL=http://localhost:%PORT%"
@@ -263,7 +270,7 @@ if not defined APP_BROWSER if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Applic
 if not defined APP_BROWSER if exist "%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe" set "APP_BROWSER=%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"
 
 if defined APP_BROWSER (
-  start "" "%APP_BROWSER%" --app="%APP_URL%" --window-size=1366,820
+  start "" "%APP_BROWSER%" --app="%APP_URL%" --start-maximized
 ) else (
   start "" "%APP_URL%"
 )
@@ -334,6 +341,15 @@ if /I not "%CONFIRM%"=="SI" (
 if exist "%STOP_BAT%" (
   echo Deteniendo Almacen Don Pepe de forma segura...
   call "%STOP_BAT%" --quiet
+  if errorlevel 1 (
+    echo.
+    echo [ERROR] No se pudo detener Almacen Don Pepe de forma segura.
+    echo Cierre manualmente la ventana del programa y vuelva a ejecutar esta restauracion.
+    echo No se modifico ningun archivo de sus datos.
+    echo.
+    pause
+    exit /b 1
+  )
 )
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
@@ -344,9 +360,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
   "$ext = [System.IO.Path]::GetExtension($src).ToLowerInvariant();" ^
   "if ($ext -ne '.zip' -and $ext -ne '.db') { throw 'El archivo debe terminar en .zip o .db' };" ^
   "New-Item -ItemType Directory -Force -Path $dataDir | Out-Null;" ^
+  "$liveDb = Join-Path $dataDir 'store.db';" ^
+  "if (Test-Path $liveDb) { try { $fs = [System.IO.File]::Open($liveDb, 'Open', 'ReadWrite', 'None'); $fs.Close() } catch { throw 'store.db esta abierto por otro programa. Cierre Almacen Don Pepe y vuelva a intentar.' } };" ^
   "$stamp = Get-Date -Format 'yyyyMMdd-HHmmss';" ^
   "$safetyDir = Join-Path $rootDir ('data.antes-de-restaurar-' + $stamp);" ^
-  "if (Test-Path (Join-Path $dataDir 'store.db')) { Copy-Item -Path $dataDir -Destination $safetyDir -Recurse -Force; Write-Host ('Copia previa guardada en: ' + $safetyDir) };" ^
+  "if (Test-Path $liveDb) { Copy-Item -Path $dataDir -Destination $safetyDir -Recurse -Force; Write-Host ('Copia previa guardada en: ' + $safetyDir) };" ^
   "$checkSqlite = { param($p) $bytes = [System.IO.File]::ReadAllBytes($p); if ($bytes.Length -lt 16) { throw 'Archivo de base de datos demasiado pequeno.' }; $magic = [System.Text.Encoding]::ASCII.GetString($bytes, 0, 15); if ($magic -ne 'SQLite format 3') { throw 'El archivo store.db no es una base de datos SQLite valida.' } };" ^
   "if ($ext -eq '.zip') {" ^
   "  $tmp = Join-Path $env:TEMP ('almacen-restore-' + $stamp);" ^
@@ -357,12 +375,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
   "  & $checkSqlite $zipDb;" ^
   "  Remove-Item (Join-Path $dataDir 'store.db-wal') -Force -ErrorAction SilentlyContinue;" ^
   "  Remove-Item (Join-Path $dataDir 'store.db-shm') -Force -ErrorAction SilentlyContinue;" ^
-  "  Copy-Item -Path $zipDb -Destination (Join-Path $dataDir 'store.db') -Force;" ^
+  "  Copy-Item -Path $zipDb -Destination $liveDb -Force;" ^
   "  $zipImgs = Join-Path $tmp 'product-images';" ^
   "  if (Test-Path $zipImgs) {" ^
-  "    $destImgs = Join-Path $dataDir 'product-images';" ^
-  "    New-Item -ItemType Directory -Force -Path $destImgs | Out-Null;" ^
-  "    Copy-Item -Path (Join-Path $zipImgs '*') -Destination $destImgs -Recurse -Force -ErrorAction SilentlyContinue;" ^
+  "    $imgItems = @(Get-ChildItem -Path $zipImgs -File);" ^
+  "    if ($imgItems.Count -gt 0) {" ^
+  "      $destImgs = Join-Path $dataDir 'product-images';" ^
+  "      New-Item -ItemType Directory -Force -Path $destImgs | Out-Null;" ^
+  "      foreach ($img in $imgItems) { Copy-Item -Path $img.FullName -Destination (Join-Path $destImgs $img.Name) -Force };" ^
+  "    };" ^
   "  };" ^
   "  Remove-Item $tmp -Recurse -Force;" ^
   "  Write-Host 'Base de datos y fotos restauradas correctamente.';" ^
@@ -370,7 +391,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
   "  & $checkSqlite $src;" ^
   "  Remove-Item (Join-Path $dataDir 'store.db-wal') -Force -ErrorAction SilentlyContinue;" ^
   "  Remove-Item (Join-Path $dataDir 'store.db-shm') -Force -ErrorAction SilentlyContinue;" ^
-  "  Copy-Item -Path $src -Destination (Join-Path $dataDir 'store.db') -Force;" ^
+  "  Copy-Item -Path $src -Destination $liveDb -Force;" ^
   "  Write-Host 'Base de datos restaurada correctamente (las fotos locales existentes se conservaron).';" ^
   "}"
 
@@ -497,6 +518,128 @@ exit /b 1
 `;
 }
 
+function buildResetPinBatContent() {
+  return `@echo off
+setlocal EnableExtensions
+chcp 65001 >nul
+
+title Restablecer PIN Admin - Almacen Don Pepe
+
+set "SCRIPT_DIR=%~dp0"
+if "%SCRIPT_DIR:~-1%"=="\\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
+
+if not defined LOCALAPPDATA (
+  echo.
+  echo [ERROR] No se encontro la variable de entorno LOCALAPPDATA de Windows.
+  echo.
+  pause
+  exit /b 1
+)
+
+set "INSTALL_ROOT=%LOCALAPPDATA%\\AlmacenDonPepe"
+set "DATA_DIR=%INSTALL_ROOT%\\data"
+set "DB_PATH=%DATA_DIR%\\store.db"
+set "NODE_EXE=%SCRIPT_DIR%\\app\\node\\node.exe"
+if not exist "%NODE_EXE%" set "NODE_EXE=%INSTALL_ROOT%\\app\\node\\node.exe"
+set "CRYPTO_JS=%SCRIPT_DIR%\\app\\backend\\src\\utils\\crypto.js"
+if not exist "%CRYPTO_JS%" set "CRYPTO_JS=%INSTALL_ROOT%\\app\\backend\\src\\utils\\crypto.js"
+set "STOP_BAT=%INSTALL_ROOT%\\Detener-Almacen-Don-Pepe.bat"
+if not exist "%STOP_BAT%" set "STOP_BAT=%SCRIPT_DIR%\\Detener-Almacen-Don-Pepe.bat"
+
+echo ========================================================
+echo   Rescate de emergencia - Restablecer PIN Admin (0000)
+echo ========================================================
+echo.
+echo Esta herramienta reactiva el usuario "Admin" con PIN 0000.
+echo NO borra productos, ventas, fiados ni respaldos.
+echo.
+set /p "CONFIRM=Escriba S y presione Enter para continuar (o N para cancelar): "
+if /I not "%CONFIRM%"=="S" (
+  echo Operacion cancelada.
+  pause
+  exit /b 0
+)
+
+if not exist "%DB_PATH%" (
+  echo.
+  echo [AVISO] No se encontro la base de datos en "%DB_PATH%".
+  echo Abra primero Almacen Don Pepe desde el Escritorio para inicializarla.
+  echo.
+  pause
+  exit /b 1
+)
+
+if not exist "%NODE_EXE%" (
+  echo [ERROR] No se encontro node.exe local.
+  pause
+  exit /b 1
+)
+
+if exist "%STOP_BAT%" (
+  call "%STOP_BAT%" --quiet
+)
+
+"%NODE_EXE%" -e "const path = require('node:path'); const { pathToFileURL } = require('node:url'); const { DatabaseSync } = require('node:sqlite'); (async () => { const dbPath = process.argv[1]; const cryptoPath = process.argv[2]; const { hashPin } = await import(pathToFileURL(path.resolve(cryptoPath)).href); const db = new DatabaseSync(dbPath); try { db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE;'); const now = new Date().toISOString(); const pinHash = hashPin('0000'); const existing = db.prepare(\\"SELECT id FROM operators WHERE lower(trim(name)) = 'admin' ORDER BY id ASC LIMIT 1\\").get(); if (existing) { db.prepare('UPDATE operators SET pin_hash = ?, active = 1, deleted_at = NULL WHERE id = ?').run(pinHash, existing.id); } else { db.prepare('INSERT INTO operators (name, pin_hash, active, created_at) VALUES (?, ?, 1, ?)').run('Admin', pinHash, now); } db.exec('COMMIT;'); console.log('RESET_OK'); } catch (e) { try { db.exec('ROLLBACK;'); } catch {} console.error(e); process.exit(1); } finally { db.close(); } })();" "%DB_PATH%" "%CRYPTO_JS%"
+if errorlevel 1 (
+  echo.
+  echo [ERROR] No se pudo restablecer el PIN Admin. Cierre Almacen Don Pepe e intente nuevamente.
+  echo.
+  pause
+  exit /b 1
+)
+
+echo.
+echo Listo! Ya puede abrir Almacen Don Pepe e ingresar como "Admin" con el PIN 0000.
+echo Luego recuerde actualizar o crear sus usuarios en Caja y Negocio - Configuracion.
+echo.
+pause
+exit /b 0
+`;
+}
+
+function buildReadmeTxtContent() {
+  return `ALMACEN DON PEPE - GUIA RAPIDA DE INSTALACION (PENDRIVE)
+=========================================================
+
+1. Copie la carpeta completa "Almacen-Don-Pepe" a su pendrive.
+2. En el PC del almacen, abra la carpeta y haga doble clic en:
+     Instalar-Almacen-Don-Pepe.bat
+3. Ya puede retirar el pendrive y abrir el icono "Almacen Don Pepe"
+   que aparecera en el Escritorio.
+4. Primer ingreso:
+     Usuario inicial: Admin
+     PIN inicial:     0000
+   El pan (Hallulla, Marraqueta y Coliza a $250 c/u) ya viene listo.
+   Luego cree a cada persona con su propio PIN en:
+     Caja y Negocio -> Configuracion
+
+Novedades incluidas:
+- Pulso de hoy (ventas vs mismo dia promedio, cajon vivo, utilidad
+  neta del mes, compromisos 48h, quiebres inminentes y plata dormida).
+- Caja chica y gastos del local (sencillo, retiros, gastos ef./banco),
+  transferencia/tarjeta manual, pago mixto, anulaciones auditadas,
+  relevo de turno y resumen de cierre listo para WhatsApp.
+- Lector USB de codigo de barras en Mostrador (Ver precio F8,
+  multiplicador 6*), Catalogo (unico lugar de registro, vinculacion
+  rapida, carteles A4), Bodega y Pedidos, con sonido offline y probador.
+- Proveedores y Pedidos inteligentes con bonificaciones comerciales
+  (10+1, 10+2, 6+1, 12+1 y regalia $0), costo real con bonificacion,
+  Calendario con feriados de Chile y alertas de vencimiento.
+- Todo tipo de clientes: precio por mayor automatico en Mostrador y
+  carteles A4, perfiles de libreta (vecino, familia, adulto mayor,
+  trabajador, negocio), personas autorizadas y dia de pago habitual.
+- Rebajas/descuentos auditados con redondeo rapido y comprobante
+  interno listo para compartir por WhatsApp (no tributario).
+
+Notas utiles:
+- Si alguna vez olvida el PIN, use "Restablecer-PIN-Admin.bat"
+  (reactiva Admin con 0000 sin borrar productos, ventas ni fiados).
+- Sus datos y respaldos se guardan protegidos en:
+    %LOCALAPPDATA%\\AlmacenDonPepe\\data
+- No necesita internet ni instalar Node.js en el PC del almacen.
+`;
+}
+
 function buildInstallBatContent() {
   return `@echo off
 setlocal EnableExtensions
@@ -519,6 +662,7 @@ set "SOURCE_APP=%SCRIPT_DIR%\\app"
 set "SOURCE_START=%SCRIPT_DIR%\\Iniciar-Almacen-Don-Pepe.bat"
 set "SOURCE_STOP=%SCRIPT_DIR%\\Detener-Almacen-Don-Pepe.bat"
 set "SOURCE_RESTORE=%SCRIPT_DIR%\\Restaurar-Respaldo.bat"
+set "SOURCE_RESET_PIN=%SCRIPT_DIR%\\Restablecer-PIN-Admin.bat"
 
 set "INSTALL_ROOT=%LOCALAPPDATA%\\AlmacenDonPepe"
 set "INSTALL_APP=%INSTALL_ROOT%\\app"
@@ -672,6 +816,10 @@ if exist "%SOURCE_RESTORE%" (
   copy /Y "%SOURCE_RESTORE%" "%INSTALL_ROOT%\\Restaurar-Respaldo.bat" >nul
 )
 
+if exist "%SOURCE_RESET_PIN%" (
+  copy /Y "%SOURCE_RESET_PIN%" "%INSTALL_ROOT%\\Restablecer-PIN-Admin.bat" >nul
+)
+
 REM 6. Crear acceso directo en el Escritorio (compatible con Escritorio en OneDrive y Windows 11)
 echo Creando acceso directo en el Escritorio...
 set "SHORTCUT_TARGET=%INSTALL_ROOT%\\Iniciar-Almacen-Don-Pepe.bat"
@@ -761,9 +909,53 @@ function buildFrontend() {
   }
 }
 
+function prepareCleanBundleDir(bundleDir) {
+  if (!existsSync(bundleDir)) {
+    return;
+  }
+
+  try {
+    rmSync(bundleDir, {
+      recursive: true,
+      force: true,
+      maxRetries: 6,
+      retryDelay: 150,
+    });
+    return;
+  } catch (error) {
+    const code = error && typeof error === 'object' ? error.code : undefined;
+    if (code !== 'EPERM' && code !== 'EBUSY') {
+      throw error;
+    }
+  }
+
+  // Fallback when Windows Explorer or a terminal holds the folder itself open:
+  // remove direct children individually so we either refresh cleanly or pinpoint the locked file.
+  for (const entryName of readdirSync(bundleDir)) {
+    const entryPath = join(bundleDir, entryName);
+    try {
+      rmSync(entryPath, {
+        recursive: true,
+        force: true,
+        maxRetries: 6,
+        retryDelay: 150,
+      });
+    } catch (childError) {
+      const childCode =
+        childError && typeof childError === 'object' ? childError.code : undefined;
+      if (childCode === 'EPERM' || childCode === 'EBUSY') {
+        throw new Error(
+          `Locked path "${entryPath}" (${childCode}). Detenga Almacen-Don-Pepe o cierre las ventanas abiertas dentro de esa carpeta antes de compilar el release.`
+        );
+      }
+      throw childError;
+    }
+  }
+}
+
 function assembleReleaseBundle() {
   console.log(`[release] Preparing clean release folder: ${BUNDLE_DIR}`);
-  rmSync(BUNDLE_DIR, { recursive: true, force: true });
+  prepareCleanBundleDir(BUNDLE_DIR);
 
   const targetNodeDir = join(BUNDLE_APP_DIR, 'node');
   const targetBackendDir = join(BUNDLE_APP_DIR, 'backend');
@@ -801,10 +993,16 @@ function assembleReleaseBundle() {
     join(BUNDLE_APP_DIR, 'launch-server.vbs'),
     buildLaunchServerVbsContent()
   );
-  writeFileSync(
-    join(BUNDLE_APP_DIR, 'almacen.ico'),
-    buildAlmacenIcoBuffer()
-  );
+  const customIcoPath = join(FRONTEND_DIR, 'public', 'almacen.ico');
+  if (existsSync(customIcoPath)) {
+    console.log('[release] Using official multi-size logo icon (frontend/public/almacen.ico)...');
+    copyFileSync(customIcoPath, join(BUNDLE_APP_DIR, 'almacen.ico'));
+  } else {
+    writeFileSync(
+      join(BUNDLE_APP_DIR, 'almacen.ico'),
+      buildAlmacenIcoBuffer()
+    );
+  }
   writeBatchFile(
     join(BUNDLE_DIR, 'Instalar-Almacen-Don-Pepe.bat'),
     buildInstallBatContent()
@@ -821,6 +1019,14 @@ function assembleReleaseBundle() {
     join(BUNDLE_DIR, 'Restaurar-Respaldo.bat'),
     buildRestoreBatContent()
   );
+  writeBatchFile(
+    join(BUNDLE_DIR, 'Restablecer-PIN-Admin.bat'),
+    buildResetPinBatContent()
+  );
+  writeBatchFile(
+    join(BUNDLE_DIR, 'LEEME-PRIMERO.txt'),
+    buildReadmeTxtContent()
+  );
 
   // Verify critical outputs
   const requiredPaths = [
@@ -828,12 +1034,16 @@ function assembleReleaseBundle() {
     join(targetBackendDir, 'package.json'),
     join(targetBackendDir, 'src', 'server.js'),
     join(targetFrontendDistDir, 'index.html'),
+    join(targetFrontendDistDir, 'store-logo.png'),
+    join(targetFrontendDistDir, 'almacen.ico'),
     join(BUNDLE_APP_DIR, 'launch-server.vbs'),
     join(BUNDLE_APP_DIR, 'almacen.ico'),
     join(BUNDLE_DIR, 'Instalar-Almacen-Don-Pepe.bat'),
     join(BUNDLE_DIR, 'Iniciar-Almacen-Don-Pepe.bat'),
     join(BUNDLE_DIR, 'Detener-Almacen-Don-Pepe.bat'),
     join(BUNDLE_DIR, 'Restaurar-Respaldo.bat'),
+    join(BUNDLE_DIR, 'Restablecer-PIN-Admin.bat'),
+    join(BUNDLE_DIR, 'LEEME-PRIMERO.txt'),
   ];
 
   for (const requiredPath of requiredPaths) {

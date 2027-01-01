@@ -319,7 +319,12 @@ export function StockAdjustmentModal({
               className="input input--lg input--numeric"
               value={countInput}
               onChange={(event) => {
-                setCountInput(event.target.value);
+                const raw = event.target.value;
+                setCountInput(
+                  weighted && weightUnit === 'kg'
+                    ? raw.replace(/[^\d.,]/g, '')
+                    : raw.replace(/[^\d]/g, '')
+                );
                 setErrorMessage(null);
               }}
               placeholder={

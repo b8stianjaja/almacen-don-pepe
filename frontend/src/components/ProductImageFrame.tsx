@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from 'react';
-import type { ProductCategory } from '../types/domain';
-import { CATEGORY_LABELS } from '../utils/format';
+import type { CategoryIconKey, ProductCategory } from '../types/domain';
+import { getCategoryMeta } from '../utils/format';
 import { CameraIcon } from './Icons';
 
 interface ProductImageFrameProps {
@@ -12,18 +12,18 @@ interface ProductImageFrameProps {
   promptLabel?: string;
 }
 
-function CategoryArtIllustration({
-  category,
-  compact,
+export function CategoryIconArt({
+  iconKey,
+  compact = false,
 }: {
-  category: ProductCategory;
-  compact: boolean;
+  iconKey: CategoryIconKey;
+  compact?: boolean;
 }) {
-  const iconSize = compact ? 26 : 52;
-  const strokeWidth = compact ? 1.8 : 1.55;
+  const iconSize = compact ? 22 : 48;
+  const strokeWidth = compact ? 1.85 : 1.55;
 
-  switch (category) {
-    case 'pan':
+  switch (iconKey) {
+    case 'bread':
       return (
         <svg
           width={iconSize}
@@ -49,7 +49,7 @@ function CategoryArtIllustration({
           />
         </svg>
       );
-    case 'verduras':
+    case 'produce':
       return (
         <svg
           width={iconSize}
@@ -75,7 +75,7 @@ function CategoryArtIllustration({
           />
         </svg>
       );
-    case 'frutas':
+    case 'fruit':
       return (
         <svg
           width={iconSize}
@@ -101,7 +101,7 @@ function CategoryArtIllustration({
           />
         </svg>
       );
-    case 'bebidas':
+    case 'drink':
       return (
         <svg
           width={iconSize}
@@ -127,7 +127,7 @@ function CategoryArtIllustration({
           />
         </svg>
       );
-    case 'confites':
+    case 'candy':
       return (
         <svg
           width={iconSize}
@@ -154,7 +154,32 @@ function CategoryArtIllustration({
           />
         </svg>
       );
-    case 'abarrotes':
+    case 'snack':
+      return (
+        <svg
+          width={iconSize}
+          height={iconSize}
+          viewBox="0 0 48 48"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M14 10h20l2 28H12l2-28Z"
+            fill="currentColor"
+            fillOpacity="0.14"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            strokeLinejoin="round"
+          />
+          <path
+            d="M13 15h22M13 33h22M20 24h8"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case 'groceries':
       return (
         <svg
           width={iconSize}
@@ -179,6 +204,116 @@ function CategoryArtIllustration({
             stroke="currentColor"
             strokeWidth={strokeWidth}
             strokeLinecap="round"
+          />
+        </svg>
+      );
+    case 'toy':
+      return (
+        <svg
+          width={iconSize}
+          height={iconSize}
+          viewBox="0 0 48 48"
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect
+            x="10"
+            y="19"
+            width="28"
+            height="19"
+            rx="4"
+            fill="currentColor"
+            fillOpacity="0.14"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+          />
+          <path
+            d="M15 19v-4h6v4M27 19v-4h6v4M24 25v7M20.5 28.5h7"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'electronics':
+      return (
+        <svg
+          width={iconSize}
+          height={iconSize}
+          viewBox="0 0 48 48"
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect
+            x="16"
+            y="14"
+            width="16"
+            height="17"
+            rx="3.5"
+            fill="currentColor"
+            fillOpacity="0.14"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+          />
+          <path
+            d="M20 9v5M28 9v5M24 31v5a3 3 0 0 0 3 3h5M25.5 19l-3 4h4l-2 4"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'cosmetics':
+      return (
+        <svg
+          width={iconSize}
+          height={iconSize}
+          viewBox="0 0 48 48"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M18 22h12v15a3 3 0 0 1-3 3h-6a3 3 0 0 1-3-3V22Z"
+            fill="currentColor"
+            fillOpacity="0.14"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            strokeLinejoin="round"
+          />
+          <path
+            d="M20 22v-6.5l8-4V22M18 29h12"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case 'cleaning':
+      return (
+        <svg
+          width={iconSize}
+          height={iconSize}
+          viewBox="0 0 48 48"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M18 18h11l3 9v10a3 3 0 0 1-3 3H19a3 3 0 0 1-3-3V27l2-9Z"
+            fill="currentColor"
+            fillOpacity="0.14"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            strokeLinejoin="round"
+          />
+          <path
+            d="M21 18v-5h6l4 2M15 12h6M34 10l2-2M36 15h3"
+            stroke="currentColor"
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
           />
         </svg>
       );
@@ -226,10 +361,11 @@ export const ProductImageFrame = memo(function ProductImageFrame({
 
   const showPhoto = Boolean(imageUrl) && !imageFailed;
   const compact = size === 'thumb';
+  const meta = getCategoryMeta(category);
 
   return (
     <div
-      className={`product-media product-media--${size} product-media--cat-${category} ${
+      className={`product-media product-media--${size} product-media--tone-${meta.colorToken} ${
         showPhoto ? 'product-media--has-photo' : 'product-media--placeholder'
       }`}
     >
@@ -245,7 +381,7 @@ export const ProductImageFrame = memo(function ProductImageFrame({
       ) : (
         <div className="product-media-placeholder-inner">
           <span className="product-media-art">
-            <CategoryArtIllustration category={category} compact={compact} />
+            <CategoryIconArt iconKey={meta.iconKey} compact={compact} />
           </span>
           {!compact && (
             <span className="product-media-caption">
@@ -255,7 +391,7 @@ export const ProductImageFrame = memo(function ProductImageFrame({
                   <span>{promptLabel}</span>
                 </>
               ) : (
-                CATEGORY_LABELS[category]
+                meta.name
               )}
             </span>
           )}

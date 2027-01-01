@@ -9,6 +9,7 @@ import {
 import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { dirname, extname, join, resolve, sep } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { config } from './config.js';
 import {
   checkDatabaseHealth,
@@ -27,10 +28,30 @@ import {
   resolveDownloadableBackup,
 } from './repositories/backups.js';
 import {
+  getBreadPricingOverview,
+  recordBreadDelivery,
+  updateBreadPricing,
+} from './repositories/breadPricing.js';
+import {
+  createCalendarEvent,
+  deleteCalendarEvent,
+  getCalendarAlertSummary,
+  getCalendarMonthOverview,
+  updateCalendarEvent,
+  updateCalendarEventStatus,
+  upsertCalendarDayNote,
+} from './repositories/calendar.js';
+import {
   getCashClosePreview,
   listCashCloseHistory,
   recordCashClose,
 } from './repositories/cashClose.js';
+import {
+  createCategory,
+  deleteCategory,
+  listCategories,
+  updateCategory,
+} from './repositories/categories.js';
 import {
   createFiadoCustomer,
   createFiadoEntry,
@@ -51,9 +72,12 @@ import {
 } from './repositories/operators.js';
 import {
   adjustProductStock,
+  getSuppliersOverview,
   listMerma,
   listPurchases,
   listStockAdjustments,
+  listSupplierInvoices,
+  markSupplierInvoicePaid,
   recordBatchPurchase,
   recordMerma,
   recordPurchase,
@@ -62,15 +86,18 @@ import {
   MAX_IMAGE_JSON_BODY_BYTES,
   removeProductImage,
   resolveProductImageFile,
+  resolveStoreLogoFile,
   saveProductImage,
 } from './repositories/productImages.js';
 import {
+  bulkUpdateProductPrices,
   createProduct,
   deleteProduct,
-  getProductByBarcode,
   getProductById,
   listProducts,
+  lookupProductByBarcodeMatch,
   updateProduct,
+  updateProductBarcode,
   updateProductPrice,
   updateProductQuickAccess,
   updateProductStatus,
@@ -79,9 +106,41 @@ import {
   getRecentSalesSummary,
   recordCartCheckout,
   recordQuickSale,
+  voidSaleOrCheckout,
 } from './repositories/sales.js';
 import {
+  listCashMovements,
+  listShiftHandovers,
+  recordCashMovement,
+  recordShiftHandover,
+  voidCashMovement,
+} from './repositories/cashMovements.js';
+import { getTodayPulse } from './repositories/pulse.js';
+import {
+  createReturnableType,
+  deleteReturnableType,
+  getReturnablesOverview,
+  recordReturnableMovement,
+  updateReturnableType,
+} from './repositories/returnables.js';
+import {
+  createSupplier,
+  listSuppliers,
+  updateSupplier,
+  updateSupplierStatus,
+} from './repositories/suppliers.js';
+import {
+  createSupplierOrder,
+  deleteSupplierOrder,
+  getSupplierOrderSuggestions,
+  listSupplierOrders,
+  updateSupplierOrder,
+  updateSupplierOrderStatus,
+} from './repositories/supplierOrders.js';
+import {
   getStoreConfig,
+  removeStoreLogo,
+  saveStoreLogo,
   updateStoreSettings,
 } from './repositories/settings.js';
 import {
@@ -94,12 +153,24 @@ import {
   normalizeBarcode,
   validateAnalyticsDays,
   validateBackupPayload,
+  validateBarcodePatchPayload,
   validateBatchPurchasePayload,
+  validateBreadDeliveryPayload,
+  validateBulkUpdateProductPricesPayload,
+  validateCalendarDateParam,
+  validateCalendarDayNotePayload,
+  validateCalendarEventPayload,
+  validateCalendarEventStatusPayload,
+  validateCalendarMonthParam,
   validateCashClosePayload,
+  validateCashMovementPayload,
+  validateCategorySlugParam,
   validateCheckoutPayload,
+  validateCreateCategoryPayload,
   validateCreateOperatorPayload,
   validateFiadoCustomerPayload,
   validateFiadoEntryPayload,
+  validateMarkInvoicePaidPayload,
   validateMermaPayload,
   validateOperatorActionPayload,
   validateOperatorStatusPatchPayload,
@@ -109,12 +180,23 @@ import {
   validateProductPayload,
   validatePurchasePayload,
   validateQuickAccessPatchPayload,
+  validateReturnableMovementPayload,
+  validateReturnableTypePayload,
   validateSalePayload,
+  validateShiftHandoverPayload,
   validateStatusPatchPayload,
   validateStockAdjustmentPayload,
+  validateSupplierOrderPayload,
+  validateSupplierOrderStatusPayload,
+  validateSupplierPayload,
+  validateSupplierStatusPayload,
+  validateUpdateBreadPricingPayload,
+  validateUpdateCategoryPayload,
   validateUpdateOperatorPayload,
   validateUpdateStoreSettingsPayload,
   validateVerifyPinPayload,
+  validateVoidCashMovementPayload,
+  validateVoidSalePayload,
 } from './utils/validation.js';
 
 const EXPECTED_JOURNAL_MODE = 'wal';
@@ -157,6 +239,28 @@ function sendMethodNotAllowed(res, allowedMethods) {
     },
     { Allow: allowedMethods.join(', ') }
   );
+}
+
+const COMPRESSIBLE_EXTENSIONS = new Set([
+  '.html',
+  '.js',
+  '.mjs',
+  '.css',
+  '.json',
+  '.svg',
+]);
+const MIN_GZIP_BYTES = 1024;
+const MAX_STATIC_GZIP_CACHE_ENTRIES = 64;
+const staticGzipCache = new Map();
+
+function ifNoneMatchEquals(headerValue, etag) {
+  if (typeof headerValue !== 'string' || headerValue.trim() === '') {
+    return false;
+  }
+  return headerValue
+    .split(',')
+    .map((part) => part.trim())
+    .some((part) => part === '*' || part === etag);
 }
 
 function handleHealthRequest(req, res) {
@@ -247,6 +351,20 @@ async function handleProductsRoutes(req, res, parsedUrl) {
     return;
   }
 
+  // /api/products/bulk-prices
+  if (pathname === '/api/products/bulk-prices') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const input = validateBulkUpdateProductPricesPayload(body);
+    const result = bulkUpdateProductPrices(db, input);
+    sendJson(res, 200, result);
+    return;
+  }
+
   // /api/products/barcode/:code
   const barcodeMatch = pathname.match(/^\/api\/products\/barcode\/([^/]+)$/);
   if (barcodeMatch) {
@@ -267,15 +385,15 @@ async function handleProductsRoutes(req, res, parsedUrl) {
       throw new HttpError(400, 'Debe indicar un código de barras válido.');
     }
 
-    const product = getProductByBarcode(db, normalized);
-    if (!product) {
+    const match = lookupProductByBarcodeMatch(db, normalized);
+    if (!match) {
       throw new HttpError(
         404,
         `No se encontró ningún producto con el código "${normalized}".`
       );
     }
 
-    sendJson(res, 200, { product });
+    sendJson(res, 200, { product: match.product, matchedAs: match.matchedAs });
     return;
   }
 
@@ -291,6 +409,25 @@ async function handleProductsRoutes(req, res, parsedUrl) {
     const body = await readJsonBody(req);
     const input = validatePricePatchPayload(body);
     const product = updateProductPrice(db, id, input);
+    sendJson(res, 200, { product });
+    return;
+  }
+
+  // /api/products/:id/barcode
+  const productBarcodeMatch = pathname.match(/^\/api\/products\/([^/]+)\/barcode$/);
+  if (productBarcodeMatch) {
+    if (req.method !== 'PATCH') {
+      sendMethodNotAllowed(res, ['PATCH']);
+      return;
+    }
+
+    const id = parsePositiveIntParam(
+      productBarcodeMatch[1],
+      'identificador de producto'
+    );
+    const body = await readJsonBody(req);
+    const input = validateBarcodePatchPayload(body);
+    const product = updateProductBarcode(db, id, input);
     sendJson(res, 200, { product });
     return;
   }
@@ -433,6 +570,19 @@ async function handleSalesRoutes(req, res, parsedUrl) {
     const input = validateCheckoutPayload(body);
     const result = recordCartCheckout(db, input);
     sendJson(res, 201, result);
+    return;
+  }
+
+  if (pathname === '/api/sales/void') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+
+    const body = await readJsonBody(req);
+    const input = validateVoidSalePayload(body);
+    const result = voidSaleOrCheckout(db, input);
+    sendJson(res, 200, result);
     return;
   }
 
@@ -808,6 +958,65 @@ async function handleInventoryRoutes(req, res, parsedUrl) {
     return;
   }
 
+  if (pathname === '/api/inventory/suppliers/overview') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+
+    const overview = getSuppliersOverview(db);
+    sendJson(res, 200, overview);
+    return;
+  }
+
+  if (pathname === '/api/inventory/invoices') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+
+    const rawLimit = parsedUrl.searchParams.get('limit');
+    let limit = undefined;
+    if (rawLimit !== null && rawLimit.trim() !== '') {
+      limit = parsePositiveIntParam(rawLimit.trim(), 'límite de facturas');
+    }
+    const supplier = (parsedUrl.searchParams.get('supplier') ?? '').trim();
+    const query = (parsedUrl.searchParams.get('q') ?? '').trim();
+    const paymentStatus = (
+      parsedUrl.searchParams.get('paymentStatus') ?? ''
+    ).trim();
+
+    const invoices = listSupplierInvoices(db, {
+      limit,
+      supplier,
+      query,
+      paymentStatus,
+    });
+    sendJson(res, 200, { invoices });
+    return;
+  }
+
+  const invoicePayMatch = pathname.match(
+    /^\/api\/inventory\/invoices\/([^/]+)\/payment$/
+  );
+  if (invoicePayMatch) {
+    if (req.method !== 'PATCH' && req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['PATCH', 'POST']);
+      return;
+    }
+    let batchId;
+    try {
+      batchId = decodeURIComponent(invoicePayMatch[1]);
+    } catch {
+      throw new HttpError(400, 'Identificador de factura inválido.');
+    }
+    const body = await readJsonBody(req);
+    const input = validateMarkInvoicePaidPayload(body);
+    const result = markSupplierInvoicePaid(db, batchId, input);
+    sendJson(res, 200, result);
+    return;
+  }
+
   throw new HttpError(404, 'Ruta no encontrada.');
 }
 
@@ -872,6 +1081,92 @@ async function handleAnalyticsRoutes(req, res, parsedUrl) {
     const days = validateAnalyticsDays(parsedUrl.searchParams.get('days'));
     const analytics = getStoreAnalytics(db, { days });
     sendJson(res, 200, analytics);
+    return;
+  }
+
+  if (pathname === '/api/reports/today-pulse') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+
+    const pulse = getTodayPulse(db);
+    sendJson(res, 200, pulse);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleCashOperationsRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/cash-movements') {
+    if (req.method === 'GET') {
+      const rawDate = parsedUrl.searchParams.get('date');
+      const date =
+        rawDate && rawDate.trim() !== ''
+          ? validateCalendarDateParam(rawDate.trim())
+          : null;
+      const rawLimit = parsedUrl.searchParams.get('limit');
+      const limit =
+        rawLimit && rawLimit.trim() !== ''
+          ? parsePositiveIntParam(rawLimit.trim(), 'límite de movimientos')
+          : undefined;
+      const movements = listCashMovements(db, { date, limit });
+      sendJson(res, 200, { movements });
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const input = validateCashMovementPayload(body);
+      const movement = recordCashMovement(db, input);
+      sendJson(res, 201, { movement });
+      return;
+    }
+
+    sendMethodNotAllowed(res, ['GET', 'POST']);
+    return;
+  }
+
+  const voidMoveMatch = pathname.match(/^\/api\/cash-movements\/([^/]+)\/void$/);
+  if (voidMoveMatch) {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+
+    const id = parsePositiveIntParam(voidMoveMatch[1], 'identificador de movimiento');
+    const body = await readJsonBody(req);
+    const input = validateVoidCashMovementPayload(body);
+    const movement = voidCashMovement(db, id, input);
+    sendJson(res, 200, { movement });
+    return;
+  }
+
+  if (pathname === '/api/shift-handovers') {
+    if (req.method === 'GET') {
+      const rawLimit = parsedUrl.searchParams.get('limit');
+      const limit =
+        rawLimit && rawLimit.trim() !== ''
+          ? parsePositiveIntParam(rawLimit.trim(), 'límite de relevos')
+          : undefined;
+      const handovers = listShiftHandovers(db, { limit });
+      sendJson(res, 200, { handovers });
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const input = validateShiftHandoverPayload(body);
+      const handover = recordShiftHandover(db, input);
+      sendJson(res, 201, { handover });
+      return;
+    }
+
+    sendMethodNotAllowed(res, ['GET', 'POST']);
     return;
   }
 
@@ -941,6 +1236,486 @@ function streamBackupDownload(req, res, { filename, fullPath, sizeBytes }) {
   });
 }
 
+async function handleReturnablesRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/returnables') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+    const rawLimit = parsedUrl.searchParams.get('limit');
+    let limit = 40;
+    if (rawLimit !== null && rawLimit.trim() !== '') {
+      limit = parsePositiveIntParam(rawLimit.trim(), 'límite de envases');
+    }
+    const overview = getReturnablesOverview(db, { limit });
+    sendJson(res, 200, overview);
+    return;
+  }
+
+  if (pathname === '/api/returnables/types') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+    const body = await readJsonBody(req);
+    const input = validateReturnableTypePayload(body);
+    const result = createReturnableType(db, input);
+    sendJson(res, 201, result);
+    return;
+  }
+
+  const typeIdMatch = pathname.match(/^\/api\/returnables\/types\/([^/]+)$/);
+  if (typeIdMatch) {
+    const id = parsePositiveIntParam(
+      typeIdMatch[1],
+      'identificador de envase retornable'
+    );
+    if (req.method === 'PUT' || req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const input = validateReturnableTypePayload(body);
+      const result = updateReturnableType(db, id, input);
+      sendJson(res, 200, result);
+      return;
+    }
+    if (req.method === 'DELETE') {
+      const body = await readJsonBody(req);
+      const input = validateOperatorActionPayload(body);
+      const result = deleteReturnableType(db, id, input);
+      sendJson(res, 200, result);
+      return;
+    }
+    sendMethodNotAllowed(res, ['PUT', 'PATCH', 'DELETE']);
+    return;
+  }
+
+  if (pathname === '/api/returnables/movements') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+    const body = await readJsonBody(req);
+    const input = validateReturnableMovementPayload(body);
+    const result = recordReturnableMovement(db, input);
+    sendJson(res, 201, result);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleBreadPricingRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/bread-pricing') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+    const overview = getBreadPricingOverview(db);
+    sendJson(res, 200, overview);
+    return;
+  }
+
+  if (pathname === '/api/bread-pricing/update') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+    const body = await readJsonBody(req);
+    const input = validateUpdateBreadPricingPayload(body);
+    const result = updateBreadPricing(db, input);
+    sendJson(res, 200, result);
+    return;
+  }
+
+  if (pathname === '/api/bread-pricing/delivery') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+    const body = await readJsonBody(req);
+    const input = validateBreadDeliveryPayload(body);
+    const result = recordBreadDelivery(db, input);
+    sendJson(res, 201, result);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleCategoriesRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/categories') {
+    if (req.method === 'GET') {
+      const categories = listCategories(db);
+      sendJson(res, 200, { categories });
+      return;
+    }
+
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const input = validateCreateCategoryPayload(body);
+      const category = createCategory(db, input);
+      sendJson(res, 201, { category });
+      return;
+    }
+
+    sendMethodNotAllowed(res, ['GET', 'POST']);
+    return;
+  }
+
+  const slugMatch = pathname.match(/^\/api\/categories\/([^/]+)$/);
+  if (slugMatch) {
+    let decodedSlug;
+    try {
+      decodedSlug = decodeURIComponent(slugMatch[1]);
+    } catch {
+      throw new HttpError(
+        400,
+        'El identificador de la categoría en la URL no es válido.'
+      );
+    }
+    const slug = validateCategorySlugParam(decodedSlug);
+
+    if (req.method === 'PATCH') {
+      const body = await readJsonBody(req);
+      const input = validateUpdateCategoryPayload(body);
+      const category = updateCategory(db, slug, input);
+      sendJson(res, 200, { category });
+      return;
+    }
+
+    if (req.method === 'DELETE') {
+      const body = await readJsonBody(req);
+      const input = validateOperatorActionPayload(body);
+      const result = deleteCategory(db, slug, { operatorId: input.operatorId });
+      sendJson(res, 200, result);
+      return;
+    }
+
+    sendMethodNotAllowed(res, ['PATCH', 'DELETE']);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleSuppliersRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/suppliers') {
+    if (req.method === 'GET') {
+      const includeInactive =
+        parsedUrl.searchParams.get('includeInactive') === 'true';
+      sendJson(res, 200, {
+        suppliers: listSuppliers(db, { includeInactive }),
+      });
+      return;
+    }
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const input = validateSupplierPayload(body);
+      const result = createSupplier(db, input);
+      sendJson(res, 201, result);
+      return;
+    }
+    sendMethodNotAllowed(res, ['GET', 'POST']);
+    return;
+  }
+
+  const statusMatch = pathname.match(/^\/api\/suppliers\/([^/]+)\/status$/);
+  if (statusMatch) {
+    if (req.method !== 'PATCH') {
+      sendMethodNotAllowed(res, ['PATCH']);
+      return;
+    }
+    const id = parsePositiveIntParam(statusMatch[1], 'identificador de proveedor');
+    const body = await readJsonBody(req);
+    const input = validateSupplierStatusPayload(body);
+    const result = updateSupplierStatus(db, id, input);
+    sendJson(res, 200, result);
+    return;
+  }
+
+  const idMatch = pathname.match(/^\/api\/suppliers\/([^/]+)$/);
+  if (idMatch) {
+    const id = parsePositiveIntParam(idMatch[1], 'identificador de proveedor');
+    if (req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      const input = validateSupplierPayload(body);
+      const result = updateSupplier(db, id, input);
+      sendJson(res, 200, result);
+      return;
+    }
+    sendMethodNotAllowed(res, ['PUT']);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleSupplierOrdersRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/supplier-orders/suggestions') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+    const supplierName = parsedUrl.searchParams.get('supplier') ?? '';
+    const rawDays = parsedUrl.searchParams.get('targetDays');
+    const targetDays =
+      rawDays !== null && rawDays.trim() !== ''
+        ? Number.parseInt(rawDays, 10)
+        : 7;
+    if (!Number.isInteger(targetDays) || targetDays < 0 || targetDays > 30) {
+      throw new HttpError(400, 'Los días objetivo deben estar entre 0 y 30.');
+    }
+    sendJson(
+      res,
+      200,
+      getSupplierOrderSuggestions(db, { supplierName, targetDays })
+    );
+    return;
+  }
+
+  if (pathname === '/api/supplier-orders') {
+    if (req.method === 'GET') {
+      const status = parsedUrl.searchParams.get('status') ?? '';
+      const supplier = parsedUrl.searchParams.get('supplier') ?? '';
+      const rawLimit = parsedUrl.searchParams.get('limit');
+      const limit =
+        rawLimit !== null && rawLimit.trim() !== ''
+          ? parsePositiveIntParam(rawLimit, 'límite de pedidos')
+          : 40;
+      sendJson(res, 200, {
+        orders: listSupplierOrders(db, { status, supplier, limit }),
+      });
+      return;
+    }
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const input = validateSupplierOrderPayload(body);
+      const result = createSupplierOrder(db, input);
+      sendJson(res, 201, result);
+      return;
+    }
+    sendMethodNotAllowed(res, ['GET', 'POST']);
+    return;
+  }
+
+  const statusMatch = pathname.match(
+    /^\/api\/supplier-orders\/([^/]+)\/status$/
+  );
+  if (statusMatch) {
+    if (req.method !== 'PATCH') {
+      sendMethodNotAllowed(res, ['PATCH']);
+      return;
+    }
+    const id = parsePositiveIntParam(statusMatch[1], 'identificador de pedido');
+    const body = await readJsonBody(req);
+    const input = validateSupplierOrderStatusPayload(body);
+    const result = updateSupplierOrderStatus(db, id, input);
+    sendJson(res, 200, result);
+    return;
+  }
+
+  const idMatch = pathname.match(/^\/api\/supplier-orders\/([^/]+)$/);
+  if (idMatch) {
+    const id = parsePositiveIntParam(idMatch[1], 'identificador de pedido');
+    if (req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      const input = validateSupplierOrderPayload(body);
+      const result = updateSupplierOrder(db, id, input);
+      sendJson(res, 200, result);
+      return;
+    }
+    if (req.method === 'DELETE') {
+      const body = await readJsonBody(req);
+      const input = validateOperatorActionPayload(body);
+      const result = deleteSupplierOrder(db, id, input);
+      sendJson(res, 200, result);
+      return;
+    }
+    sendMethodNotAllowed(res, ['PUT', 'DELETE']);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleCalendarRoutes(req, res, parsedUrl) {
+  const db = getDatabase();
+  const pathname = parsedUrl.pathname;
+
+  if (pathname === '/api/calendar/summary') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+    sendJson(res, 200, getCalendarAlertSummary(db));
+    return;
+  }
+
+  if (pathname === '/api/calendar/month') {
+    if (req.method !== 'GET') {
+      sendMethodNotAllowed(res, ['GET']);
+      return;
+    }
+    const month = validateCalendarMonthParam(
+      parsedUrl.searchParams.get('month')
+    );
+    const rawIncludeActivity = parsedUrl.searchParams.get('includeActivity');
+    const includeActivity =
+      rawIncludeActivity === null || rawIncludeActivity !== 'false';
+    const overview = getCalendarMonthOverview(db, { month, includeActivity });
+    sendJson(res, 200, overview);
+    return;
+  }
+
+  if (pathname === '/api/calendar/events') {
+    if (req.method !== 'POST') {
+      sendMethodNotAllowed(res, ['POST']);
+      return;
+    }
+    const body = await readJsonBody(req);
+    const input = validateCalendarEventPayload(body);
+    const result = createCalendarEvent(db, input);
+    sendJson(res, 201, result);
+    return;
+  }
+
+  const eventStatusMatch = pathname.match(
+    /^\/api\/calendar\/events\/([^/]+)\/status$/
+  );
+  if (eventStatusMatch) {
+    if (req.method !== 'PATCH') {
+      sendMethodNotAllowed(res, ['PATCH']);
+      return;
+    }
+    const id = parsePositiveIntParam(
+      eventStatusMatch[1],
+      'identificador de evento'
+    );
+    const body = await readJsonBody(req);
+    const input = validateCalendarEventStatusPayload(body);
+    const result = updateCalendarEventStatus(db, id, input);
+    sendJson(res, 200, result);
+    return;
+  }
+
+  const eventIdMatch = pathname.match(/^\/api\/calendar\/events\/([^/]+)$/);
+  if (eventIdMatch) {
+    const id = parsePositiveIntParam(
+      eventIdMatch[1],
+      'identificador de evento'
+    );
+    if (req.method === 'PUT') {
+      const body = await readJsonBody(req);
+      const input = validateCalendarEventPayload(body);
+      const result = updateCalendarEvent(db, id, input);
+      sendJson(res, 200, result);
+      return;
+    }
+    if (req.method === 'DELETE') {
+      const body = await readJsonBody(req);
+      const input = validateOperatorActionPayload(body);
+      const result = deleteCalendarEvent(db, id, input);
+      sendJson(res, 200, result);
+      return;
+    }
+    sendMethodNotAllowed(res, ['PUT', 'DELETE']);
+    return;
+  }
+
+  const dayNoteMatch = pathname.match(/^\/api\/calendar\/day-notes\/([^/]+)$/);
+  if (dayNoteMatch) {
+    if (req.method !== 'PUT') {
+      sendMethodNotAllowed(res, ['PUT']);
+      return;
+    }
+    const noteDate = validateCalendarDateParam(dayNoteMatch[1]);
+    const body = await readJsonBody(req);
+    const input = validateCalendarDayNotePayload(body);
+    const result = upsertCalendarDayNote(db, noteDate, input);
+    sendJson(res, 200, result);
+    return;
+  }
+
+  throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+function handleBootstrapRequest(req, res) {
+  if (req.method !== 'GET') {
+    sendMethodNotAllowed(res, ['GET']);
+    return;
+  }
+
+  const dbHealth = checkDatabaseHealth();
+  const timestamp = new Date().toISOString();
+
+  if (!dbHealth.connected) {
+    sendJson(res, 503, {
+      status: 'error',
+      timestamp,
+      message:
+        dbHealth.error ?? 'No se pudo conectar con la base de datos local.',
+      database: {
+        connected: false,
+        journalMode: dbHealth.journalMode,
+        foreignKeys: dbHealth.foreignKeys,
+      },
+    });
+    return;
+  }
+
+  if (dbHealth.journalMode !== EXPECTED_JOURNAL_MODE) {
+    sendJson(res, 503, {
+      status: 'error',
+      timestamp,
+      message: `La base de datos está en modo "${dbHealth.journalMode ?? 'desconocido'}" en lugar de WAL.`,
+      database: {
+        connected: true,
+        journalMode: dbHealth.journalMode,
+        foreignKeys: dbHealth.foreignKeys,
+      },
+    });
+    return;
+  }
+
+  const db = getDatabase();
+  const storeConfig = getStoreConfig(db);
+  const products = listProducts(db, { includeInactive: true });
+  const recentSales = getRecentSalesSummary(db, { limit: 20 });
+  const operators = listOperators(db, { includeInactive: false });
+  const fiadoCustomers = listFiadoCustomers(db, { includeInactive: true });
+  const calendarAlert = getCalendarAlertSummary(db);
+
+  sendJson(res, 200, {
+    status: 'ok',
+    timestamp,
+    database: {
+      connected: true,
+      journalMode: dbHealth.journalMode,
+      foreignKeys: dbHealth.foreignKeys,
+    },
+    config: storeConfig,
+    products,
+    recentSales,
+    operators,
+    fiadoCustomers,
+    calendarAlert,
+  });
+}
+
 async function handleConfigAndSettingsRoutes(req, res, parsedUrl) {
   const db = getDatabase();
   const pathname = parsedUrl.pathname;
@@ -972,7 +1747,80 @@ async function handleConfigAndSettingsRoutes(req, res, parsedUrl) {
     return;
   }
 
+  if (pathname === '/api/settings/logo') {
+    if (req.method === 'POST') {
+      const body = await readJsonBody(req, {
+        maxBytes: MAX_IMAGE_JSON_BODY_BYTES,
+      });
+      const input = validateProductImagePayload(body);
+      const storeConfig = saveStoreLogo(db, {
+        ...input,
+        imagesDir: config.productImagesDir,
+      });
+      sendJson(res, 200, { config: storeConfig });
+      return;
+    }
+    if (req.method === 'DELETE') {
+      const body = await readJsonBody(req);
+      const input = validateProductImageDeletePayload(body);
+      const storeConfig = removeStoreLogo(db, {
+        ...input,
+        imagesDir: config.productImagesDir,
+      });
+      sendJson(res, 200, { config: storeConfig });
+      return;
+    }
+    sendMethodNotAllowed(res, ['POST', 'DELETE']);
+    return;
+  }
+
   throw new HttpError(404, 'Ruta no encontrada.');
+}
+
+async function handleStoreLogoRoutes(req, res, parsedUrl) {
+  const match = parsedUrl.pathname.match(/^\/api\/store-logo\/([^/]+)$/);
+  if (!match) {
+    throw new HttpError(404, 'Ruta no encontrada.');
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    sendMethodNotAllowed(res, ['GET', 'HEAD']);
+    return;
+  }
+
+  let decodedFilename;
+  try {
+    decodedFilename = decodeURIComponent(match[1]);
+  } catch {
+    throw new HttpError(400, 'El nombre del logo en la URL no es válido.');
+  }
+
+  const target = resolveStoreLogoFile(config.productImagesDir, decodedFilename);
+  const etag = `"${target.filename}"`;
+
+  if (ifNoneMatchEquals(req.headers['if-none-match'], etag)) {
+    res.writeHead(304, {
+      ETag: etag,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end();
+    return;
+  }
+
+  const body = await readFile(target.fullPath);
+  res.writeHead(200, {
+    'Content-Type': target.contentType,
+    'Content-Length': body.byteLength,
+    ETag: etag,
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  res.end(body);
 }
 
 async function handleProductImagesRoutes(req, res, parsedUrl) {
@@ -997,11 +1845,23 @@ async function handleProductImagesRoutes(req, res, parsedUrl) {
     config.productImagesDir,
     decodedFilename
   );
+  const etag = `"${target.filename}"`;
+
+  if (ifNoneMatchEquals(req.headers['if-none-match'], etag)) {
+    res.writeHead(304, {
+      ETag: etag,
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end();
+    return;
+  }
 
   const body = await readFile(target.fullPath);
   res.writeHead(200, {
     'Content-Type': target.contentType,
     'Content-Length': body.byteLength,
+    ETag: etag,
     'Cache-Control': 'public, max-age=31536000, immutable',
     'X-Content-Type-Options': 'nosniff',
   });
@@ -1172,17 +2032,71 @@ function handleSystemRoutes(req, res, parsedUrl) {
   });
 }
 
-async function sendStaticFile(req, res, filePath, cacheControl) {
+async function sendStaticFile(
+  req,
+  res,
+  filePath,
+  cacheControl,
+  knownStats = null,
+  cacheCompressed = false
+) {
   const ext = extname(filePath).toLowerCase();
   const contentType = STATIC_MIME_TYPES[ext] ?? 'application/octet-stream';
-  const body = await readFile(filePath);
+  const fileStats = knownStats ?? (await stat(filePath));
+  const etag = `W/"${fileStats.size}-${Math.trunc(fileStats.mtimeMs)}"`;
 
-  res.writeHead(200, {
+  if (ifNoneMatchEquals(req.headers['if-none-match'], etag)) {
+    res.writeHead(304, {
+      ETag: etag,
+      'Cache-Control': cacheControl,
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end();
+    return;
+  }
+
+  const acceptEncoding =
+    typeof req.headers['accept-encoding'] === 'string'
+      ? req.headers['accept-encoding']
+      : '';
+  const shouldGzip =
+    COMPRESSIBLE_EXTENSIONS.has(ext) &&
+    fileStats.size >= MIN_GZIP_BYTES &&
+    acceptEncoding.includes('gzip');
+
+  let body;
+  const headers = {
     'Content-Type': contentType,
-    'Content-Length': body.byteLength,
+    ETag: etag,
     'Cache-Control': cacheControl,
     'X-Content-Type-Options': 'nosniff',
-  });
+  };
+
+  if (shouldGzip) {
+    const cacheKey = `${filePath}:${etag}`;
+    let compressed = cacheCompressed ? staticGzipCache.get(cacheKey) : null;
+    if (!compressed) {
+      const rawBody = await readFile(filePath);
+      compressed = gzipSync(rawBody, { level: 6 });
+      if (cacheCompressed) {
+        if (staticGzipCache.size >= MAX_STATIC_GZIP_CACHE_ENTRIES) {
+          const oldestKey = staticGzipCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            staticGzipCache.delete(oldestKey);
+          }
+        }
+        staticGzipCache.set(cacheKey, compressed);
+      }
+    }
+    body = compressed;
+    headers['Content-Encoding'] = 'gzip';
+    headers.Vary = 'Accept-Encoding';
+  } else {
+    body = await readFile(filePath);
+  }
+
+  headers['Content-Length'] = body.byteLength;
+  res.writeHead(200, headers);
 
   if (req.method === 'HEAD') {
     res.end();
@@ -1233,7 +2147,14 @@ async function handleStaticFrontendRequest(req, res, pathname) {
         const cacheControl = isHashedAsset
           ? 'public, max-age=31536000, immutable'
           : 'no-cache';
-        await sendStaticFile(req, res, candidatePath, cacheControl);
+        await sendStaticFile(
+          req,
+          res,
+          candidatePath,
+          cacheControl,
+          fileStats,
+          isHashedAsset
+        );
         return;
       }
     } catch (error) {
@@ -1276,8 +2197,46 @@ async function routeRequest(req, res) {
     return;
   }
 
-  if (pathname === '/api/config' || pathname === '/api/settings') {
+  if (pathname === '/api/bootstrap') {
+    handleBootstrapRequest(req, res);
+    return;
+  }
+
+  if (
+    pathname === '/api/config' ||
+    pathname === '/api/settings' ||
+    pathname === '/api/settings/logo'
+  ) {
     await handleConfigAndSettingsRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (pathname.startsWith('/api/store-logo/')) {
+    await handleStoreLogoRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (
+    pathname === '/api/returnables' ||
+    pathname.startsWith('/api/returnables/')
+  ) {
+    await handleReturnablesRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (
+    pathname === '/api/bread-pricing' ||
+    pathname.startsWith('/api/bread-pricing/')
+  ) {
+    await handleBreadPricingRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (
+    pathname === '/api/categories' ||
+    pathname.startsWith('/api/categories/')
+  ) {
+    await handleCategoriesRoutes(req, res, parsedUrl);
     return;
   }
 
@@ -1329,8 +2288,40 @@ async function routeRequest(req, res) {
     return;
   }
 
-  if (pathname === '/api/analytics' || pathname.startsWith('/api/analytics/')) {
+  if (pathname === '/api/suppliers' || pathname.startsWith('/api/suppliers/')) {
+    await handleSuppliersRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (
+    pathname === '/api/supplier-orders' ||
+    pathname.startsWith('/api/supplier-orders/')
+  ) {
+    await handleSupplierOrdersRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (pathname === '/api/calendar' || pathname.startsWith('/api/calendar/')) {
+    await handleCalendarRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (
+    pathname === '/api/analytics' ||
+    pathname.startsWith('/api/analytics/') ||
+    pathname === '/api/reports/today-pulse'
+  ) {
     await handleAnalyticsRoutes(req, res, parsedUrl);
+    return;
+  }
+
+  if (
+    pathname === '/api/cash-movements' ||
+    pathname.startsWith('/api/cash-movements/') ||
+    pathname === '/api/shift-handovers' ||
+    pathname.startsWith('/api/shift-handovers/')
+  ) {
+    await handleCashOperationsRoutes(req, res, parsedUrl);
     return;
   }
 
@@ -1424,8 +2415,11 @@ function handleRequest(req, res) {
 
 initializeDatabase(config.dbPath, config.sqliteBusyTimeoutMs, {
   seedSampleData: config.seedSampleData,
+  seedBaseBread: config.seedBaseBread,
   cacheSizeKb: config.sqliteCacheSizeKb,
 });
+
+const AUTO_BACKUP_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 ensureDailyAutoBackup(getDatabase(), {
   backupsDir: config.backupsDir,
@@ -1438,6 +2432,16 @@ server.requestTimeout = config.httpRequestTimeoutMs;
 let isShuttingDown = false;
 let runtimeStateWritten = false;
 let boundPort = config.port;
+
+const autoBackupInterval = setInterval(() => {
+  if (isShuttingDown) {
+    return;
+  }
+  ensureDailyAutoBackup(getDatabase(), {
+    backupsDir: config.backupsDir,
+  });
+}, AUTO_BACKUP_CHECK_INTERVAL_MS);
+autoBackupInterval.unref();
 
 function writeRuntimeStateFile() {
   try {
@@ -1480,6 +2484,7 @@ function shutdown(signal, exitCode = 0) {
     return;
   }
   isShuttingDown = true;
+  clearInterval(autoBackupInterval);
 
   console.log(
     `[server] Received ${signal}. Closing HTTP server and SQLite connection...`
@@ -1553,6 +2558,7 @@ server.on('error', (error) => {
 
 process.on('SIGINT', () => shutdown('SIGINT', 0));
 process.on('SIGTERM', () => shutdown('SIGTERM', 0));
+process.on('SIGBREAK', () => shutdown('SIGBREAK', 0));
 
 process.on('uncaughtException', (error) => {
   console.error('[process] Uncaught exception:', error);

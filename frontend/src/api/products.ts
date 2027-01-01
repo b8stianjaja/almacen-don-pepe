@@ -1,5 +1,7 @@
 import { apiRequest } from './client';
 import type {
+  BulkPriceUpdatePayload,
+  BulkPriceUpdateResponse,
   Product,
   ProductCategory,
   ProductPayload,
@@ -36,16 +38,27 @@ export async function fetchProducts(
   return data.products;
 }
 
+export async function lookupProductByBarcodeMatch(
+  barcode: string,
+  signal?: AbortSignal
+): Promise<{ product: Product; matchedAs: 'unit' | 'pack' }> {
+  const encoded = encodeURIComponent(barcode.trim());
+  const data = await apiRequest<{
+    product: Product;
+    matchedAs?: 'unit' | 'pack';
+  }>(`/api/products/barcode/${encoded}`, { signal });
+  return {
+    product: data.product,
+    matchedAs: data.matchedAs === 'pack' ? 'pack' : 'unit',
+  };
+}
+
 export async function lookupProductByBarcode(
   barcode: string,
   signal?: AbortSignal
 ): Promise<Product> {
-  const encoded = encodeURIComponent(barcode.trim());
-  const data = await apiRequest<{ product: Product }>(
-    `/api/products/barcode/${encoded}`,
-    { signal }
-  );
-  return data.product;
+  const match = await lookupProductByBarcodeMatch(barcode, signal);
+  return match.product;
 }
 
 export async function createProduct(payload: ProductPayload): Promise<Product> {
@@ -79,6 +92,29 @@ export async function patchProductPrice(
     }
   );
   return data.product;
+}
+
+export async function patchProductBarcode(
+  id: number,
+  payload: { barcode: string | null; target?: 'unit' | 'pack'; operatorId: number }
+): Promise<Product> {
+  const data = await apiRequest<{ product: Product }>(
+    `/api/products/${id}/barcode`,
+    {
+      method: 'PATCH',
+      body: payload,
+    }
+  );
+  return data.product;
+}
+
+export async function bulkUpdateProductPrices(
+  payload: BulkPriceUpdatePayload
+): Promise<BulkPriceUpdateResponse> {
+  return apiRequest<BulkPriceUpdateResponse>('/api/products/bulk-prices', {
+    method: 'POST',
+    body: payload,
+  });
 }
 
 export async function patchProductQuickAccess(

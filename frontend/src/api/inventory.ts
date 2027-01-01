@@ -8,11 +8,15 @@ import type {
   CreatePurchaseResponse,
   CreateStockAdjustmentPayload,
   CreateStockAdjustmentResponse,
+  MarkInvoicePaidPayload,
   MermaReason,
   MermaRecord,
+  PurchasePaymentStatus,
   PurchaseRecord,
   PurchaseSourceType,
   StockAdjustmentRecord,
+  SupplierInvoiceSummary,
+  SuppliersOverviewResponse,
 } from '../types/domain';
 
 export async function fetchPurchases(options: {
@@ -122,4 +126,56 @@ export async function fetchStockAdjustments(options: {
     signal: options.signal,
   });
   return data.adjustments;
+}
+
+export async function fetchSuppliersOverview(
+  signal?: AbortSignal
+): Promise<SuppliersOverviewResponse> {
+  return apiRequest<SuppliersOverviewResponse>(
+    '/api/inventory/suppliers/overview',
+    { signal }
+  );
+}
+
+export async function fetchSupplierInvoices(options: {
+  limit?: number;
+  supplier?: string;
+  q?: string;
+  paymentStatus?: PurchasePaymentStatus | '';
+  signal?: AbortSignal;
+} = {}): Promise<SupplierInvoiceSummary[]> {
+  const params = new URLSearchParams();
+  if (options.limit !== undefined) {
+    params.set('limit', String(options.limit));
+  }
+  if (options.supplier) {
+    params.set('supplier', options.supplier);
+  }
+  if (options.q) {
+    params.set('q', options.q);
+  }
+  if (options.paymentStatus) {
+    params.set('paymentStatus', options.paymentStatus);
+  }
+  const query = params.toString();
+  const path = query
+    ? `/api/inventory/invoices?${query}`
+    : '/api/inventory/invoices';
+  const data = await apiRequest<{ invoices: SupplierInvoiceSummary[] }>(path, {
+    signal: options.signal,
+  });
+  return data.invoices;
+}
+
+export async function markSupplierInvoicePaid(
+  batchId: string,
+  payload: MarkInvoicePaidPayload
+): Promise<{ invoice: SupplierInvoiceSummary }> {
+  return apiRequest<{ invoice: SupplierInvoiceSummary }>(
+    `/api/inventory/invoices/${encodeURIComponent(batchId)}/payment`,
+    {
+      method: 'PATCH',
+      body: payload,
+    }
+  );
 }

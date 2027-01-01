@@ -1,0 +1,171 @@
+:root {
+  color-scheme: light;
+
+  /* 100% Offline Variable Typography — Warm Editorial Character + Crisp Legibility */
+  --font-display: 'Fraunces Variable', Georgia, 'Times New Roman', serif;
+  --font-sans: 'Plus Jakarta Sans Variable', 'Segoe UI Variable Text', 'Segoe UI',
+    system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', 'Cascadia Mono', Consolas, ui-monospace,
+    monospace;
+
+  /* Dynamic layout dimensions */
+  --rail-width: 232px;
+  --topbar-height: 64px;
+
+  /* "Almacén de Autor · Calidez de Barrio" Palette (Harmonized with Don Pepe's Gold & Pine Crest) */
+  --bg-page: #f5efe4;
+  --bg-page-deep: #ebe1d0;
+  --bg-surface: #fffdf8;
+  --bg-rail: #f8f3ea;
+  --bg-subtle: #efe7da;
+  --bg-hover: #e5dac8;
+  --bg-scale: #122721;
+  --bg-scale-elevated: #1c3a31;
+
+  --border-default: rgba(45, 36, 26, 0.11);
+  --border-strong: rgba(45, 36, 26, 0.22);
+
+  --text-primary: #1a1815;
+  --text-secondary: #4a433b;
+  --text-muted: #70665b;
+  --text-on-dark: #faf6ee;
+  --text-on-dark-muted: #b7cbc4;
+
+  /* Deep Pine Primary & Antique Gold Signature Accent */
+  --brand-primary: #16332b;
+  --brand-hover: #0e241e;
+  --brand-soft: #e6efec;
+  --brand-border: #8eb3a7;
+  --brand-text: #122b24;
+
+  --gold-accent: #c48a29;
+  --gold-bright: #dda646;
+  --gold-soft: #fbf3e1;
+  --gold-border: #e4c382;
+  --gold-text: #7b520f;
+  --brass-accent: #c48a29;
+
+  /* Semantic Actions (Color = Instant Meaning) */
+  --success-bg: #157a4b;
+  --success-hover: #0f5f3a;
+  --success-soft: #e5f4ec;
+  --success-border: #87c7a8;
+  --success-text: #0e5233;
+
+  --warning-bg: #b86b15;
+  --warning-hover: #94540d;
+  --warning-soft: #fdf2e2;
+  --warning-border: #e5bc80;
+  --warning-text: #764207;
+
+  --danger-bg: #bf3e2b;
+  --danger-hover: #9a2f20;
+  --danger-soft: #fcece9;
+  --danger-border: #e4a197;
+  --danger-text: #812518;
+
+  --info-bg: #275d73;
+  --info-soft: #e7f1f5;
+  --info-border: #97bdce;
+  --info-text: #1a4354;
+
+  /* 9 Warm Neighborhood Category Tone Tokens (Zero Hospital Blue) */
+  --tone-sky: #2c6478;
+  --tone-sky-soft: #e7f1f5;
+  --tone-cerulean: #2d556e;
+  --tone-cerulean-soft: #e8eff4;
+  --tone-mint: #1d6f5a;
+  --tone-mint-soft: #e5f3ef;
+  --tone-sage: #2e6b3f;
+  --tone-sage-soft: #e8f3eb;
+  --tone-amber: #a86819;
+  --tone-amber-soft: #fcf2df;
+  --tone-coral: #b84b2e;
+  --tone-coral-soft: #fcede7;
+  --tone-berry: #8c3a58;
+  --tone-berry-soft: #f8eaf0;
+  --tone-lavender: #604c8c;
+  --tone-lavender-soft: #f0ecf7;
+  --tone-slate: #4f4b44;
+  --tone-slate-soft: #efece6;
+
+  --neutral-pill-bg: #ece4d7;
+  --focus-ring: #c48a29;
+
+  /* Spacing Scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* Generous Modern Artisanal Radii */
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --radius-sheet: 20px;
+  --radius-pill: 999px;
+
+  /* Multi-Generational Tap Target Heights */
+  --control-h-sm: 36px;
+  --control-h: 44px;
+  --control-h-lg: 50px;
+
+  /* Warm Layered Tactile Shadows */
+  --shadow-xs: 0 1px 2px rgba(26, 24, 21, 0.04);
+  --shadow-sm: 0 2px 6px rgba(26, 24, 21, 0.06);
+  --shadow-card: 0 4px 18px rgba(26, 24, 21, 0.055),
+    0 1px 2px rgba(26, 24, 21, 0.04);
+  --shadow-card-hover: 0 10px 26px rgba(26, 24, 21, 0.1),
+    0 2px 6px rgba(26, 24, 21, 0.05);
+  --shadow-instrument: 0 10px 30px rgba(18, 39, 33, 0.24);
+  --shadow-modal: 0 24px 60px rgba(18, 30, 26, 0.28);
+  --shadow-toast: 0 12px 32px rgba(26, 24, 21, 0.16);
+  --ease-ethereal: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Enhanced Low-Vision / Multi-Generational Accessibility Mode ("Letra grande") */
+html[data-visual-comfort='large'] {
+  font-size: 17.5px;
+  --rail-width: 248px;
+  --text-secondary: #2e2923;
+  --text-muted: #4e463d;
+  --border-default: rgba(45, 36, 26, 0.2);
+  --border-strong: rgba(45, 36, 26, 0.34);
+  --control-h-sm: 40px;
+  --control-h: 48px;
+  --control-h-lg: 54px;
+}
+
+@media (min-width: 1161px) {
+  html[data-visual-comfort='large'] .counter-workbench {
+    grid-template-columns: minmax(0, 1.25fr) minmax(320px, 385px);
+  }
+}
+
+html[data-visual-comfort='large'] .quick-grid {
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+}
+
+html[data-visual-comfort='large'] .cart-item-name {
+  font-size: 1.04rem;
+}
+
+html[data-visual-comfort='large'] .cart-item-subtotal {
+  font-size: 1.12rem;
+}
+
+html[data-visual-comfort='large'] .cart-qty-btn {
+  width: 38px;
+  height: 38px;
+  font-size: 1.16rem;
+}
+
+html[data-visual-comfort='large'] .bread-quick-btn {
+  min-height: 48px;
+  padding: 6px 12px;
+}
+
+html[data-visual-comfort='large'] .kpi-value {
+  font-size: 1.65rem;
+}

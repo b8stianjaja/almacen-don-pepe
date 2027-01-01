@@ -7,18 +7,9 @@ import {
   normalizeSearchText,
   STORE_TIME_ZONE,
 } from '../utils/validation.js';
+import { listCategories } from './categories.js';
 import { listFiadoCustomers } from './fiado.js';
 import { getStoreConfig } from './settings.js';
-
-const CATEGORY_DISPLAY_ORDER = Object.freeze([
-  'verduras',
-  'frutas',
-  'pan',
-  'bebidas',
-  'confites',
-  'abarrotes',
-  'otros',
-]);
 
 const TOP_SELLERS_LIMIT = 10;
 const MARGIN_ALERTS_LIMIT = 15;
@@ -171,15 +162,16 @@ function fetchWindowedProductSales(db, bounds) {
         p.format_label AS format_label,
         p.product_group AS product_group,
         COUNT(*) AS sales_count,
-        COALESCE(SUM(sl.total_clp), 0) AS revenue_clp,
+        COALESCE(SUM(sl.total_clp - sl.returnable_deposit_clp), 0) AS revenue_clp,
         COALESCE(SUM(sl.total_cost_clp), 0) AS cost_of_goods_clp,
         COALESCE(SUM(sl.quantity), 0) AS total_quantity,
         COALESCE(SUM(sl.grams), 0) AS total_grams,
         COUNT(CASE WHEN sl.unit_cost_clp = 0 THEN 1 END) AS zero_cost_sales_count,
-        COALESCE(SUM(CASE WHEN sl.unit_cost_clp = 0 THEN sl.total_clp ELSE 0 END), 0) AS zero_cost_revenue_clp
+        COALESCE(SUM(CASE WHEN sl.unit_cost_clp = 0 THEN (sl.total_clp - sl.returnable_deposit_clp) ELSE 0 END), 0) AS zero_cost_revenue_clp
       FROM sales_log sl
       LEFT JOIN products p ON p.id = sl.product_id
-      WHERE sl.sold_at >= ? AND sl.sold_at < ?
+      WHERE sl.voided_at IS NULL
+        AND sl.sold_at >= ? AND sl.sold_at < ?
       GROUP BY sl.product_id
       `
     )
@@ -217,7 +209,11 @@ function fetchWindowedProductMerma(db, bounds) {
     .all(bounds.startUtcIso, bounds.endUtcIso);
 }
 
-function computeMarginByCategory(productSalesRows, productMermaRows) {
+function computeMarginByCategory(
+  productSalesRows,
+  productMermaRows,
+  categoriesList = []
+) {
   const salesByCategory = new Map();
 
   for (const row of productSalesRows) {
@@ -290,7 +286,25 @@ function computeMarginByCategory(productSalesRows, productMermaRows) {
   let totalMiscRevenueClp = 0;
   let totalZeroCostMermaCount = 0;
 
-  const categories = CATEGORY_DISPLAY_ORDER.map((category) => {
+  const categoryMetaBySlug = new Map();
+  const orderedSlugs = [];
+  for (const cat of categoriesList) {
+    categoryMetaBySlug.set(cat.slug, cat);
+    orderedSlugs.push(cat.slug);
+  }
+  for (const slug of salesByCategory.keys()) {
+    if (!categoryMetaBySlug.has(slug)) {
+      orderedSlugs.push(slug);
+    }
+  }
+  for (const slug of mermaByCategory.keys()) {
+    if (!categoryMetaBySlug.has(slug) && !orderedSlugs.includes(slug)) {
+      orderedSlugs.push(slug);
+    }
+  }
+
+  const categories = orderedSlugs.map((category) => {
+    const meta = categoryMetaBySlug.get(category);
     const sales = salesByCategory.get(category) ?? {
       salesCount: 0,
       revenueClp: 0,
@@ -330,7 +344,10 @@ function computeMarginByCategory(productSalesRows, productMermaRows) {
 
     return {
       category,
-      isProduce: category === 'verduras' || category === 'frutas',
+      categoryName: meta ? meta.name : category,
+      isProduce: meta
+        ? meta.isPerishable
+        : category === 'verduras' || category === 'frutas',
       salesCount: sales.salesCount,
       mermaCount: merma.mermaCount,
       revenueClp: sales.revenueClp,
@@ -483,7 +500,8 @@ function computePeakHours(db, bounds) {
         COUNT(*) AS sales_count,
         COALESCE(SUM(total_clp), 0) AS total_clp
       FROM sales_log
-      WHERE sold_at >= ? AND sold_at < ?
+      WHERE voided_at IS NULL
+        AND sold_at >= ? AND sold_at < ?
       GROUP BY substr(sold_at, 1, 13)
       `
     )
@@ -530,31 +548,48 @@ function computePaymentAndTicketSummary(db, bounds) {
     .prepare(
       `
       SELECT
-        COALESCE(SUM(total_clp), 0) AS total_revenue_clp,
-        COALESCE(SUM(CASE WHEN payment_method = 'cash' THEN total_clp ELSE 0 END), 0) AS cash_revenue_clp,
-        COALESCE(SUM(CASE WHEN payment_method = 'fiado' THEN total_clp ELSE 0 END), 0) AS fiado_revenue_clp,
+        COALESCE(SUM(total_clp - returnable_deposit_clp), 0) AS total_revenue_clp,
+        COALESCE(SUM(cash_amount_clp), 0) AS gross_cash_clp,
+        COALESCE(SUM(transfer_amount_clp), 0) AS gross_transfer_clp,
+        COALESCE(SUM(card_amount_clp), 0) AS gross_card_clp,
+        COALESCE(SUM(fiado_amount_clp), 0) AS gross_fiado_clp,
         COUNT(*) AS line_items_count,
         COUNT(DISTINCT COALESCE(
           checkout_id,
           sold_at || '|' || COALESCE(operator_id, 0) || '|' || payment_method || '|' || COALESCE(fiado_ledger_id, 0)
         )) AS checkout_count,
-        COUNT(DISTINCT CASE WHEN payment_method = 'cash' THEN COALESCE(
+        COUNT(DISTINCT CASE WHEN cash_amount_clp > 0 THEN COALESCE(
           checkout_id,
           sold_at || '|' || COALESCE(operator_id, 0) || '|' || payment_method || '|' || COALESCE(fiado_ledger_id, 0)
         ) END) AS cash_checkout_count,
-        COUNT(DISTINCT CASE WHEN payment_method = 'fiado' THEN COALESCE(
+        COUNT(DISTINCT CASE WHEN fiado_amount_clp > 0 THEN COALESCE(
           checkout_id,
           sold_at || '|' || COALESCE(operator_id, 0) || '|' || payment_method || '|' || COALESCE(fiado_ledger_id, 0)
         ) END) AS fiado_checkout_count
       FROM sales_log
-      WHERE sold_at >= ? AND sold_at < ?
+      WHERE voided_at IS NULL
+        AND sold_at >= ? AND sold_at < ?
       `
     )
     .get(bounds.startUtcIso, bounds.endUtcIso);
 
   const totalRevenueClp = Number(row?.total_revenue_clp ?? 0);
-  const cashRevenueClp = Number(row?.cash_revenue_clp ?? 0);
-  const fiadoRevenueClp = Number(row?.fiado_revenue_clp ?? 0);
+  const grossCashClp = Number(row?.gross_cash_clp ?? 0);
+  const grossTransferClp = Number(row?.gross_transfer_clp ?? 0);
+  const grossCardClp = Number(row?.gross_card_clp ?? 0);
+  const grossFiadoClp = Number(row?.gross_fiado_clp ?? 0);
+  const grossAllClp =
+    grossCashClp + grossTransferClp + grossCardClp + grossFiadoClp;
+  const scaleFactor =
+    grossAllClp > 0 ? totalRevenueClp / grossAllClp : 0;
+
+  const transferRevenueClp = Math.round(grossTransferClp * scaleFactor);
+  const cardRevenueClp = Math.round(grossCardClp * scaleFactor);
+  const fiadoRevenueClp = Math.round(grossFiadoClp * scaleFactor);
+  const cashRevenueClp = Math.max(
+    0,
+    totalRevenueClp - transferRevenueClp - cardRevenueClp - fiadoRevenueClp
+  );
   const lineItemsCount = Number(row?.line_items_count ?? 0);
   const checkoutCount = Number(row?.checkout_count ?? 0);
   const cashCheckoutCount = Number(row?.cash_checkout_count ?? 0);
@@ -574,6 +609,8 @@ function computePaymentAndTicketSummary(db, bounds) {
   return {
     totalRevenueClp,
     cashRevenueClp,
+    transferRevenueClp,
+    cardRevenueClp,
     fiadoRevenueClp,
     cashPct,
     fiadoPct,
@@ -799,6 +836,7 @@ function computeRestockBySupplier(db) {
         sale_price_clp
       FROM products
       WHERE active = 1
+        AND deleted_at IS NULL
         AND stock_amount <= COALESCE(
           min_stock_amount,
           CASE WHEN pricing_mode IN ('weight_g', 'pan') THEN ? ELSE ? END
@@ -952,7 +990,7 @@ function computeAllTimePriceCreep(db) {
         p.sale_price_clp AS product_sale_price_clp,
         p.active AS product_active
       FROM purchases pu
-      LEFT JOIN products p ON p.id = pu.product_id
+      INNER JOIN products p ON p.id = pu.product_id AND p.deleted_at IS NULL
       ORDER BY pu.product_id ASC, pu.purchased_at ASC, pu.id ASC
       `
     )
@@ -1195,7 +1233,7 @@ function computeInventoryCashAndTurnover(db, productSalesRows, days) {
         cost_clp,
         sale_price_clp
       FROM products
-      WHERE active = 1 AND stock_amount > 0
+      WHERE active = 1 AND deleted_at IS NULL AND stock_amount > 0
       ORDER BY name COLLATE NOCASE ASC
       `
     )
@@ -1357,7 +1395,7 @@ function computePreviousPeriodComparison(
     .prepare(
       `
       SELECT
-        COALESCE(SUM(total_clp), 0) AS revenue_clp,
+        COALESCE(SUM(total_clp - returnable_deposit_clp), 0) AS revenue_clp,
         COALESCE(SUM(total_cost_clp), 0) AS cost_of_goods_clp,
         COUNT(*) AS sales_count,
         COUNT(DISTINCT COALESCE(
@@ -1365,7 +1403,8 @@ function computePreviousPeriodComparison(
           sold_at || '|' || COALESCE(operator_id, 0) || '|' || payment_method || '|' || COALESCE(fiado_ledger_id, 0)
         )) AS checkout_count
       FROM sales_log
-      WHERE sold_at >= ? AND sold_at < ?
+      WHERE voided_at IS NULL
+        AND sold_at >= ? AND sold_at < ?
       `
     )
     .get(prevBounds.startUtcIso, prevBounds.endUtcIso);
@@ -1431,10 +1470,11 @@ function computeTimelineAndWeekdayPattern(db, bounds) {
       SELECT
         substr(sold_at, 1, 13) AS utc_hour,
         COUNT(*) AS sales_count,
-        COALESCE(SUM(total_clp), 0) AS revenue_clp,
+        COALESCE(SUM(total_clp - returnable_deposit_clp), 0) AS revenue_clp,
         COALESCE(SUM(total_cost_clp), 0) AS cost_of_goods_clp
       FROM sales_log
-      WHERE sold_at >= ? AND sold_at < ?
+      WHERE voided_at IS NULL
+        AND sold_at >= ? AND sold_at < ?
       GROUP BY substr(sold_at, 1, 13)
       `
     )
@@ -1685,6 +1725,7 @@ function computeMarginAlerts(db) {
         sale_price_clp
       FROM products
       WHERE active = 1
+        AND deleted_at IS NULL
         AND cost_clp > 0
         AND (
           sale_price_clp <= cost_clp
@@ -1797,8 +1838,12 @@ function computeWeeklyDemandGuide(
   db,
   productSalesRows,
   productMermaRows,
-  effectiveSpanDays
+  effectiveSpanDays,
+  categoriesList = []
 ) {
+  const perishableSlugs = new Set(
+    categoriesList.filter((c) => c.isPerishable).map((c) => c.slug)
+  );
   const salesMap = new Map();
   for (const row of productSalesRows) {
     if (row.product_id === null || row.product_id === undefined) {
@@ -1832,7 +1877,7 @@ function computeWeeklyDemandGuide(
         default_pack_size,
         stock_amount
       FROM products
-      WHERE active = 1
+      WHERE active = 1 AND deleted_at IS NULL
       ORDER BY name COLLATE NOCASE ASC
       `
     )
@@ -1911,7 +1956,7 @@ function computeWeeklyDemandGuide(
       highWasteWarning: mermaRatePct >= 10,
     };
 
-    if (entry.category === 'verduras' || entry.category === 'frutas') {
+    if (perishableSlugs.has(entry.category)) {
       feriaItems.push(entry);
     } else {
       generalItems.push(entry);
@@ -2036,13 +2081,15 @@ export function getStoreAnalytics(
 ) {
   const bounds = getStoreRangeUtcBounds(days, referenceDate);
 
+  const categoriesList = listCategories(db);
   const productSalesRows = fetchWindowedProductSales(db, bounds);
   const productMermaRows = fetchWindowedProductMerma(db, bounds);
 
   const paymentSummary = computePaymentAndTicketSummary(db, bounds);
   const { marginByCategory, marginTotals } = computeMarginByCategory(
     productSalesRows,
-    productMermaRows
+    productMermaRows,
+    categoriesList
   );
   const previousPeriod = computePreviousPeriodComparison(
     db,
@@ -2085,8 +2132,23 @@ export function getStoreAnalytics(
     db,
     productSalesRows,
     productMermaRows,
-    effectiveSpanDays
+    effectiveSpanDays,
+    categoriesList
   );
+  const expensesRow = db
+    .prepare(
+      `
+      SELECT COALESCE(SUM(amount_clp), 0) AS expenses_clp
+      FROM cash_movements
+      WHERE movement_type = 'expense'
+        AND voided_at IS NULL
+        AND created_at >= ? AND created_at < ?
+      `
+    )
+    .get(bounds.startUtcIso, bounds.endUtcIso);
+  const operatingExpensesClp = Number(expensesRow?.expenses_clp ?? 0);
+  const netProfitClp = marginTotals.trueMarginClp - operatingExpensesClp;
+
   const insights = buildExecutiveInsights({
     days: bounds.days,
     marginTotals,
@@ -2111,7 +2173,13 @@ export function getStoreAnalytics(
     busiestWeekday,
     paymentSummary,
     marginByCategory,
-    marginTotals,
+    marginTotals: {
+      ...marginTotals,
+      operatingExpensesClp,
+      netProfitClp,
+    },
+    operatingExpensesClp,
+    netProfitClp,
     marginAlerts,
     mermaCulprits,
     weeklyDemandGuide,

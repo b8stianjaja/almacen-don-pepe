@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   createFiadoCustomer,
   createFiadoEntry,
@@ -10,6 +17,7 @@ import {
 import { useAppConfig } from '../context/AppConfigContext';
 import type {
   CreateFiadoEntryPayload,
+  FiadoClientType,
   FiadoCustomer,
   FiadoCustomerPayload,
   FiadoEntryType,
@@ -17,7 +25,10 @@ import type {
   Operator,
 } from '../types/domain';
 import {
+  FIADO_CLIENT_TYPE_LABELS,
+  FIADO_CLIENT_TYPE_OPTIONS,
   FIADO_ENTRY_TYPE_LABELS,
+  FIADO_PAYMENT_METHOD_LABELS,
   formatChileShortDateTime,
   formatClp,
   formatDaysAgoLabel,
@@ -37,7 +48,6 @@ import { FiadoEntryModal } from './FiadoEntryModal';
 import {
   ArrowRightIcon,
   BookUserIcon,
-  CopyIcon,
   PlusIcon,
   ReceiptIcon,
 } from './Icons';
@@ -68,8 +78,38 @@ export function FiadoView({
   const { toastSuccess, toastError } = useToast();
   const [searchTerm, setSearchTerm] = useState('');
   const [balanceFilter, setBalanceFilter] = useState<BalanceFilter>('all');
+  const [clientTypeFilter, setClientTypeFilter] = useState<
+    'all' | FiadoClientType
+  >('all');
   const [ledgerFilter, setLedgerFilter] = useState<LedgerEntryFilter>('all');
   const [showInactive, setShowInactive] = useState(false);
+  const [showNeighborMenu, setShowNeighborMenu] = useState(false);
+  const neighborMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showNeighborMenu) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      if (
+        neighborMenuRef.current &&
+        !neighborMenuRef.current.contains(event.target as Node)
+      ) {
+        setShowNeighborMenu(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setShowNeighborMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showNeighborMenu]);
 
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(
     null
@@ -112,6 +152,7 @@ export function FiadoView({
 
   useEffect(() => {
     setLedgerFilter('all');
+    setShowNeighborMenu(false);
   }, [selectedCustomerId]);
 
   const filteredLedgerEntries = useMemo(() => {
@@ -156,6 +197,7 @@ export function FiadoView({
   const resetFilters = () => {
     setSearchTerm('');
     setBalanceFilter('all');
+    setClientTypeFilter('all');
     setShowInactive(false);
   };
 
@@ -192,13 +234,21 @@ export function FiadoView({
         normalizedNote: customer.nicknameOrNote
           ? normalizeSearchText(customer.nicknameOrNote)
           : '',
+        normalizedAuthorized: customer.authorizedBuyers
+          ? normalizeSearchText(customer.authorizedBuyers)
+          : '',
+        normalizedPayDay: customer.paymentDayNote
+          ? normalizeSearchText(customer.paymentDayNote)
+          : '',
         lowerPhone: customer.phone ? customer.phone.toLowerCase() : '',
       })),
     [customers]
   );
 
+  const deferredSearchTerm = useDeferredValue(searchTerm);
+
   const visibleCustomers = useMemo(() => {
-    const normalizedQuery = normalizeSearchText(searchTerm);
+    const normalizedQuery = normalizeSearchText(deferredSearchTerm);
 
     const results: FiadoCustomer[] = [];
     for (const entry of indexedCustomers) {
@@ -212,10 +262,18 @@ export function FiadoView({
       if (balanceFilter === 'settled' && customer.currentBalanceClp > 0) {
         continue;
       }
+      if (
+        clientTypeFilter !== 'all' &&
+        (customer.clientType ?? 'vecino') !== clientTypeFilter
+      ) {
+        continue;
+      }
       if (normalizedQuery !== '') {
         if (
           !entry.normalizedName.includes(normalizedQuery) &&
           !entry.normalizedNote.includes(normalizedQuery) &&
+          !entry.normalizedAuthorized.includes(normalizedQuery) &&
+          !entry.normalizedPayDay.includes(normalizedQuery) &&
           !entry.lowerPhone.includes(normalizedQuery)
         ) {
           continue;
@@ -224,7 +282,13 @@ export function FiadoView({
       results.push(customer);
     }
     return results;
-  }, [indexedCustomers, searchTerm, balanceFilter, showInactive]);
+  }, [
+    indexedCustomers,
+    deferredSearchTerm,
+    balanceFilter,
+    clientTypeFilter,
+    showInactive,
+  ]);
 
   const selectedCustomer = useMemo(() => {
     if (selectedCustomerId === null) {
@@ -540,10 +604,9 @@ export function FiadoView({
       {/* Unified Header */}
       <div className="sheet-header">
         <div>
-          <h2 className="panel-heading">Fiado vecinos</h2>
+          <h2 className="panel-heading">Fiado</h2>
           <p className="panel-subtitle">
-            Directorio de vecinos de confianza, saldos vigentes y libreta
-            inmutable de cargos y abonos.
+            Anote las compras fiadas y los abonos de sus vecinos de confianza.
           </p>
         </div>
         <button
@@ -559,13 +622,13 @@ export function FiadoView({
       {/* Unified 3-Cell Hairline Metric Strip */}
       <div className="metric-strip metric-strip--3" aria-label="Resumen de fiado">
         <div className="metric-cell metric-cell--brand">
-          <span className="kpi-label">Total fiado por cobrar</span>
+          <span className="kpi-label">Total por cobrar</span>
           <strong className="kpi-value">
             {formatClp(summary.totalReceivableClp)}
           </strong>
         </div>
         <div className="metric-cell">
-          <span className="kpi-label">Vecinos con saldo pendiente</span>
+          <span className="kpi-label">Vecinos que deben</span>
           <strong className="kpi-value">{summary.customersOwingCount}</strong>
         </div>
         <div
@@ -573,7 +636,7 @@ export function FiadoView({
             summary.overLimitCount > 0 ? 'metric-cell--warning' : ''
           }`}
         >
-          <span className="kpi-label">Sobre tope referencial</span>
+          <span className="kpi-label">Sobre su tope</span>
           <strong className="kpi-value">{summary.overLimitCount}</strong>
         </div>
       </div>
@@ -635,6 +698,34 @@ export function FiadoView({
               >
                 Al día
               </button>
+            </div>
+
+            <div
+              className="filter-pills"
+              role="group"
+              aria-label="Filtrar por tipo de cliente"
+            >
+              <button
+                type="button"
+                className={`chip-btn chip-btn--sm ${
+                  clientTypeFilter === 'all' ? 'chip-btn--active' : ''
+                }`}
+                onClick={() => setClientTypeFilter('all')}
+              >
+                Todos tipos
+              </button>
+              {FIADO_CLIENT_TYPE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`chip-btn chip-btn--sm ${
+                    clientTypeFilter === opt.value ? 'chip-btn--active' : ''
+                  }`}
+                  onClick={() => setClientTypeFilter(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
 
             <label className="checkbox-row">
@@ -723,6 +814,12 @@ export function FiadoView({
                       </div>
 
                       <div className="neighbor-card-meta">
+                        {customer.clientType &&
+                          customer.clientType !== 'vecino' && (
+                            <span className="pill pill--info">
+                              {FIADO_CLIENT_TYPE_LABELS[customer.clientType]}
+                            </span>
+                          )}
                         {!customer.active && (
                           <span className="pill pill--muted">Inactivo</span>
                         )}
@@ -790,6 +887,13 @@ export function FiadoView({
                 <div className="fiado-detail-header">
                   <div>
                     <div className="selected-badges">
+                      <span className="pill pill--info">
+                        {
+                          FIADO_CLIENT_TYPE_LABELS[
+                            selectedCustomer.clientType ?? 'vecino'
+                          ]
+                        }
+                      </span>
                       {!selectedCustomer.active && (
                         <span className="pill pill--muted">Vecino inactivo</span>
                       )}
@@ -805,6 +909,16 @@ export function FiadoView({
                         {selectedCustomer.nicknameOrNote}
                       </p>
                     )}
+                    {selectedCustomer.authorizedBuyers && (
+                      <p className="fiado-phone">
+                        Autorizados: {selectedCustomer.authorizedBuyers}
+                      </p>
+                    )}
+                    {selectedCustomer.paymentDayNote && (
+                      <p className="fiado-phone">
+                        Pago habitual: {selectedCustomer.paymentDayNote}
+                      </p>
+                    )}
                     {selectedCustomer.phone && (
                       <p className="fiado-phone">
                         Tel: {selectedCustomer.phone}
@@ -812,48 +926,102 @@ export function FiadoView({
                     )}
                   </div>
 
-                  <div className="row-actions">
+                  <div className="action-menu-wrap" ref={neighborMenuRef}>
                     <button
                       type="button"
                       className="btn btn--secondary btn--sm"
-                      onClick={() => openCustomerModal(selectedCustomer)}
+                      aria-expanded={showNeighborMenu}
+                      onClick={() => setShowNeighborMenu((prev) => !prev)}
                     >
-                      Editar
+                      Opciones ▾
                     </button>
-                    <span className="row-actions-divider" aria-hidden="true" />
-                    {selectedCustomer.active ? (
-                      <button
-                        type="button"
-                        className="btn btn--ghost btn--sm"
-                        onClick={() =>
-                          requestCustomerConfirm('deactivate', selectedCustomer)
-                        }
-                      >
-                        Desactivar
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn btn--secondary btn--sm"
-                        onClick={() =>
-                          void handleReactivateCustomer(selectedCustomer)
-                        }
-                        disabled={reactivatingId !== null}
-                      >
-                        {reactivatingId === selectedCustomer.id
-                          ? 'Reactivando…'
-                          : 'Reactivar'}
-                      </button>
+                    {showNeighborMenu && (
+                      <div className="action-menu-popover" role="menu">
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="action-menu-item"
+                          onClick={() => {
+                            setShowNeighborMenu(false);
+                            openEntryModal('adjustment');
+                          }}
+                        >
+                          Corregir monto
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="action-menu-item"
+                          onClick={() => {
+                            setShowNeighborMenu(false);
+                            void handleCopyNeighborSummary(selectedCustomer);
+                          }}
+                        >
+                          Copiar mensaje WhatsApp
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="action-menu-item"
+                          onClick={() => {
+                            setShowNeighborMenu(false);
+                            openCustomerModal(selectedCustomer);
+                          }}
+                        >
+                          Editar datos
+                        </button>
+                        {selectedCustomer.active ? (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="action-menu-item"
+                            onClick={() => {
+                              setShowNeighborMenu(false);
+                              requestCustomerConfirm(
+                                'deactivate',
+                                selectedCustomer
+                              );
+                            }}
+                          >
+                            Desactivar vecino
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            className="action-menu-item"
+                            onClick={() => {
+                              setShowNeighborMenu(false);
+                              void handleReactivateCustomer(selectedCustomer);
+                            }}
+                            disabled={reactivatingId !== null}
+                          >
+                            {reactivatingId === selectedCustomer.id
+                              ? 'Reactivando…'
+                              : 'Volver a activar'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          className="action-menu-item action-menu-item--danger"
+                          disabled={selectedCustomer.currentBalanceClp !== 0}
+                          title={
+                            selectedCustomer.currentBalanceClp !== 0
+                              ? 'Deje la libreta en $0 antes de eliminar, o use "Desactivar vecino".'
+                              : undefined
+                          }
+                          onClick={() => {
+                            setShowNeighborMenu(false);
+                            requestCustomerConfirm('delete', selectedCustomer);
+                          }}
+                        >
+                          {selectedCustomer.currentBalanceClp !== 0
+                            ? 'Eliminar (saldo ≠ $0)'
+                            : 'Eliminar vecino'}
+                        </button>
+                      </div>
                     )}
-                    <button
-                      type="button"
-                      className="btn btn--danger-outline btn--sm"
-                      onClick={() =>
-                        requestCustomerConfirm('delete', selectedCustomer)
-                      }
-                    >
-                      Eliminar
-                    </button>
                   </div>
                 </div>
 
@@ -875,7 +1043,7 @@ export function FiadoView({
                   </div>
 
                   <div className="metric-cell">
-                    <span className="fiado-metric-label">Tope referencial</span>
+                    <span className="fiado-metric-label">Tope avisado ($)</span>
                     <strong className="fiado-metric-value">
                       {selectedCustomer.creditLimitClp !== null
                         ? formatClp(selectedCustomer.creditLimitClp)
@@ -884,7 +1052,7 @@ export function FiadoView({
                   </div>
 
                   <div className="metric-cell">
-                    <span className="fiado-metric-label">Antigüedad impaga</span>
+                    <span className="fiado-metric-label">Días con deuda</span>
                     <strong className="fiado-metric-value">
                       {selectedCustomer.currentBalanceClp > 0 &&
                       selectedCustomer.oldestUnpaidAt !== null
@@ -917,7 +1085,7 @@ export function FiadoView({
                   />
                 )}
 
-                {/* Primary Ledger Actions */}
+                {/* Primary Ledger Actions (Clean 2-action hierarchy; secondary options inside "Opciones ▾") */}
                 <div className="fiado-action-bar">
                   {selectedCustomer.active && onStartFiadoCounter && (
                     <button
@@ -935,42 +1103,20 @@ export function FiadoView({
                     onClick={() => openEntryModal('payment')}
                     title={
                       !activeOperator
-                        ? 'Pedirá PIN de operador para registrar abono'
+                        ? 'Pedirá su PIN para recibir el abono'
                         : undefined
                     }
                   >
-                    Registrar abono
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--secondary"
-                    onClick={() => openEntryModal('adjustment')}
-                    title={
-                      !activeOperator
-                        ? 'Pedirá PIN de operador para registrar ajuste'
-                        : undefined
-                    }
-                  >
-                    Registrar ajuste
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    onClick={() => void handleCopyNeighborSummary(selectedCustomer)}
-                    title="Copiar resumen de saldo al portapapeles"
-                  >
-                    <CopyIcon size={15} />
-                    <span>Copiar saldo</span>
+                    Recibir abono
                   </button>
                 </div>
 
                 {/* Immutability Notice */}
                 <div className="immutable-notice" role="note">
-                  <strong>Libreta inmutable (solo registro):</strong> los
-                  movimientos históricos no se pueden editar ni eliminar. Si hubo
-                  un error de cobro o abono, utilice{' '}
-                  <strong>Registrar ajuste</strong> para agregar un movimiento
-                  compensatorio con motivo y operador.
+                  <strong>Por seguridad, lo anotado no se borra ni se edita.</strong>{' '}
+                  Si hubo un error de cobro o abono, use{' '}
+                  <strong>Corregir monto</strong> para dejar el registro y el
+                  motivo.
                 </div>
 
                 {ledgerError && (
@@ -1077,8 +1223,26 @@ export function FiadoView({
                               {formatChileShortDateTime(entry.createdAt)}
                             </td>
                             <td>
-                              <span className={`pill ${badgeClass}`}>
-                                {FIADO_ENTRY_TYPE_LABELS[entry.entryType]}
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  flexWrap: 'wrap',
+                                  gap: 6,
+                                  alignItems: 'center',
+                                }}
+                              >
+                                <span className={`pill ${badgeClass}`}>
+                                  {FIADO_ENTRY_TYPE_LABELS[entry.entryType]}
+                                </span>
+                                {entry.entryType === 'payment' &&
+                                  entry.paymentMethod &&
+                                  entry.paymentMethod !== 'cash' && (
+                                    <span className="pill pill--info">
+                                      {FIADO_PAYMENT_METHOD_LABELS[
+                                        entry.paymentMethod
+                                      ]}
+                                    </span>
+                                  )}
                               </span>
                             </td>
                             <td>

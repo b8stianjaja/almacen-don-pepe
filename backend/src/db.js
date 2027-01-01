@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { runMigrations } from './migrations.js';
 import {
+  seedBaseBreadProductsIfEmpty,
   seedDefaultOperatorIfEmpty,
   seedInitialProductsIfEmpty,
 } from './seed.js';
@@ -16,13 +17,17 @@ let dbInstance = null;
  * ensures a default admin operator exists if operators is empty, and optionally seeds sample products.
  * @param {string} dbPath
  * @param {number} busyTimeoutMs
- * @param {{ seedSampleData?: boolean, cacheSizeKb?: number }} [options]
+ * @param {{ seedSampleData?: boolean, seedBaseBread?: boolean, cacheSizeKb?: number }} [options]
  * @returns {DatabaseSync}
  */
 export function initializeDatabase(
   dbPath,
   busyTimeoutMs,
-  { seedSampleData = false, cacheSizeKb = DEFAULT_CACHE_SIZE_KB } = {}
+  {
+    seedSampleData = false,
+    seedBaseBread = false,
+    cacheSizeKb = DEFAULT_CACHE_SIZE_KB,
+  } = {}
 ) {
   if (dbInstance !== null) {
     return dbInstance;
@@ -42,13 +47,15 @@ export function initializeDatabase(
     database.exec('PRAGMA journal_mode = WAL;');
     database.exec('PRAGMA foreign_keys = ON;');
     database.exec(`PRAGMA busy_timeout = ${busyTimeoutMs};`);
-    database.exec('PRAGMA synchronous = NORMAL;');
+    database.exec('PRAGMA synchronous = FULL;');
     database.exec('PRAGMA temp_store = MEMORY;');
     database.exec(`PRAGMA cache_size = ${cacheSizeKb};`);
     runMigrations(database);
     seedDefaultOperatorIfEmpty(database);
     if (seedSampleData) {
       seedInitialProductsIfEmpty(database);
+    } else if (seedBaseBread) {
+      seedBaseBreadProductsIfEmpty(database);
     }
   } catch (error) {
     database.close();

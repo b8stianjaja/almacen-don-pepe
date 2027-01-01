@@ -1,5 +1,18 @@
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
-import { updateStoreSettings } from '../api/config';
+import {
+  type ChangeEvent,
+  type DragEvent,
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import {
+  deleteStoreLogo,
+  updateStoreSettings,
+  uploadStoreLogo,
+} from '../api/config';
 import {
   createOperator,
   deleteOperator,
@@ -11,22 +24,42 @@ import {
   FALLBACK_STORE_CONFIG,
   useAppConfig,
 } from '../context/AppConfigContext';
-import type { Operator } from '../types/domain';
+import type { Operator, Product, StoreLogoSize } from '../types/domain';
+import {
+  buildBarcodeLookupMap,
+  findProductByBarcode,
+  readScannerBounceGuardMs,
+  readScannerSoundMode,
+  sanitizeScannerText,
+  type ScannerBounceGuardMs,
+  type ScannerSoundMode,
+  writeScannerBounceGuardMs,
+  writeScannerSoundMode,
+} from '../utils/barcode';
 import {
   formatChileShortDateTime,
   formatClp,
   formatGramsAsKgInput,
+  formatPriceWithUnit,
+  formatStockAmount,
   parseDigitsToInt,
   parseWeightInputToGrams,
   renderFiadoSummaryMessage,
 } from '../utils/format';
+import { prepareStoreLogoDataUrl } from '../utils/imageUpload';
+import { playScannerTone } from '../utils/scannerAudio';
+import {
+  type BarcodeScanMeta,
+  useBarcodeScanner,
+} from '../utils/useBarcodeScanner';
 import { useModalDialog } from '../utils/useModalDialog';
 import { ConfirmModal } from './ConfirmModal';
-import { PlusIcon } from './Icons';
+import { BrandMarkIcon, PlusIcon } from './Icons';
 import { OperatorGateBanner } from './OperatorGateBanner';
 import { useToast } from './ToastContext';
 
 interface SettingsPanelProps {
+  products?: Product[];
   activeOperator: Operator | null;
   onRequestOperatorPin: (reason?: string) => void;
   onOperatorsChanged: () => Promise<void>;
@@ -39,6 +72,8 @@ type ModalMode =
   | { kind: 'create' }
   | { kind: 'edit'; operator: Operator }
   | null;
+
+type SettingsSection = 'operators' | 'store' | 'fiado' | 'scanner';
 
 const FIADO_TEMPLATE_TOKENS = ['{nombre}', '{almacen}', '{saldo}'] as const;
 const FIADO_PREVIEW_SAMPLE_BALANCE_CLP = 12_500;
@@ -104,6 +139,7 @@ function parsePaymentPresetsInput(
 }
 
 export function SettingsPanel({
+  products = [],
   activeOperator,
   onRequestOperatorPin,
   onOperatorsChanged,
@@ -112,6 +148,36 @@ export function SettingsPanel({
   onToggleStoreBg,
 }: SettingsPanelProps) {
   const { config: storeConfig, setStoreConfig } = useAppConfig();
+  const [section, setSection] = useState<SettingsSection>('operators');
+  const [scannerSoundMode, setScannerSoundMode] = useState<ScannerSoundMode>(
+    () => readScannerSoundMode()
+  );
+  const [scannerBounceMs, setScannerBounceMs] =
+    useState<ScannerBounceGuardMs>(() => readScannerBounceGuardMs());
+  const [lastDiagnosticScan, setLastDiagnosticScan] = useState<{
+    meta: BarcodeScanMeta;
+    matchedProduct: Product | null;
+    scannedAt: string;
+  } | null>(null);
+  const [rawTestInput, setRawTestInput] = useState('');
+
+  const scannerBarcodeMap = useMemo(
+    () => buildBarcodeLookupMap(products),
+    [products]
+  );
+
+  const recordDiagnosticScan = useCallback(
+    (code: string, meta: BarcodeScanMeta) => {
+      const matched = findProductByBarcode(scannerBarcodeMap, code) ?? null;
+      playScannerTone(matched ? 'scan_ok' : 'scan_not_found');
+      setLastDiagnosticScan({
+        meta,
+        matchedProduct: matched,
+        scannedAt: new Date().toLocaleTimeString('es-CL'),
+      });
+    },
+    [scannerBarcodeMap]
+  );
   const pinLength = storeConfig.limits.pinLength;
   const pinPattern = new RegExp(`^\\d{${pinLength}}$`);
   const { toastSuccess } = useToast();
@@ -132,6 +198,14 @@ export function SettingsPanel({
   );
   const [isSavingStoreSettings, setIsSavingStoreSettings] = useState(false);
   const storeSettingsSubmittingRef = useRef(false);
+
+  // Store logo manager state
+  const [isSavingLogo, setIsSavingLogo] = useState(false);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const [logoDragActive, setLogoDragActive] = useState(false);
+  const [confirmRemoveLogoOpen, setConfirmRemoveLogoOpen] = useState(false);
+  const logoSubmittingRef = useRef(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Fiado settings form state
   const [fiadoPresetsInput, setFiadoPresetsInput] = useState(() =>
@@ -189,6 +263,18 @@ export function SettingsPanel({
   const [pendingDeleteOperator, setPendingDeleteOperator] =
     useState<Operator | null>(null);
   const [isDeletingOperator, setIsDeletingOperator] = useState(false);
+
+  useBarcodeScanner({
+    enabled:
+      section === 'scanner' &&
+      modalMode === null &&
+      pendingStatusChange === null &&
+      pendingDeleteOperator === null,
+    ignoreBounceGuard: true,
+    onScan: (code, meta) => {
+      recordDiagnosticScan(code, meta);
+    },
+  });
 
   const formSubmittingRef = useRef(false);
   const statusSubmittingRef = useRef(false);
@@ -762,8 +848,364 @@ export function SettingsPanel({
     }
   };
 
+  const handleLogoFileSelected = async (file: File | null | undefined) => {
+    if (!file || logoSubmittingRef.current) {
+      return;
+    }
+    setLogoError(null);
+    if (!activeOperator) {
+      setLogoError('Ingrese su PIN de operador para cambiar el logo del almacén.');
+      onRequestOperatorPin(
+        'Ingrese su PIN de operador para subir o cambiar el logo del almacén.'
+      );
+      return;
+    }
+
+    logoSubmittingRef.current = true;
+    setIsSavingLogo(true);
+    try {
+      const imageDataUrl = await prepareStoreLogoDataUrl(file);
+      const updatedConfig = await uploadStoreLogo({
+        operatorId: activeOperator.id,
+        imageDataUrl,
+      });
+      setStoreConfig(updatedConfig);
+      toastSuccess(
+        'Logo actualizado',
+        'El logo del almacén ya aparece centrado en el encabezado y en la hoja A4.'
+      );
+    } catch (error) {
+      console.error('Error al subir el logo del almacén:', error);
+      setLogoError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo guardar el logo del almacén.'
+      );
+    } finally {
+      logoSubmittingRef.current = false;
+      setIsSavingLogo(false);
+      if (logoInputRef.current) {
+        logoInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleLogoFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    void handleLogoFileSelected(event.target.files?.[0]);
+  };
+
+  const handleLogoDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setLogoDragActive(false);
+    void handleLogoFileSelected(event.dataTransfer.files?.[0]);
+  };
+
+  const handleConfirmRemoveLogo = async () => {
+    if (logoSubmittingRef.current) {
+      return;
+    }
+    setLogoError(null);
+    if (!activeOperator) {
+      setConfirmRemoveLogoOpen(false);
+      setLogoError('Ingrese su PIN de operador para quitar el logo.');
+      onRequestOperatorPin(
+        'Ingrese su PIN de operador para quitar el logo del almacén.'
+      );
+      return;
+    }
+
+    logoSubmittingRef.current = true;
+    setIsSavingLogo(true);
+    try {
+      const updatedConfig = await deleteStoreLogo({
+        operatorId: activeOperator.id,
+      });
+      setStoreConfig(updatedConfig);
+      setConfirmRemoveLogoOpen(false);
+      toastSuccess(
+        'Logo eliminado',
+        'Se volvió a mostrar el emblema base del almacén.'
+      );
+    } catch (error) {
+      console.error('Error al eliminar logo:', error);
+      setLogoError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo quitar el logo del almacén.'
+      );
+    } finally {
+      logoSubmittingRef.current = false;
+      setIsSavingLogo(false);
+    }
+  };
+
+  const handleUpdateLogoPreference = async (patch: {
+    logoSize?: StoreLogoSize;
+    logoShowTitle?: boolean;
+  }) => {
+    if (logoSubmittingRef.current) {
+      return;
+    }
+    setLogoError(null);
+    if (!activeOperator) {
+      setLogoError('Ingrese su PIN de operador para ajustar la presentación del logo.');
+      onRequestOperatorPin(
+        'Ingrese su PIN de operador para ajustar el tamaño o texto junto al logo.'
+      );
+      return;
+    }
+
+    logoSubmittingRef.current = true;
+    setIsSavingLogo(true);
+    try {
+      const updatedConfig = await updateStoreSettings({
+        operatorId: activeOperator.id,
+        ...patch,
+      });
+      setStoreConfig(updatedConfig);
+    } catch (error) {
+      console.error('Error al actualizar preferencia del logo:', error);
+      setLogoError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo guardar la configuración del logo.'
+      );
+    } finally {
+      logoSubmittingRef.current = false;
+      setIsSavingLogo(false);
+    }
+  };
+
   return (
     <>
+      <div className="sheet-band sheet-band--compact settings-subtabs-bar">
+        <div
+          className="inventory-subtabs"
+          role="tablist"
+          aria-label="Secciones de configuración"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'operators'}
+            className={`subtab-btn ${
+              section === 'operators' ? 'subtab-btn--active' : ''
+            }`}
+            onClick={() => setSection('operators')}
+          >
+            Personas y PIN
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'store'}
+            className={`subtab-btn ${
+              section === 'store' ? 'subtab-btn--active' : ''
+            }`}
+            onClick={() => setSection('store')}
+          >
+            Almacén y Logo
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'fiado'}
+            className={`subtab-btn ${
+              section === 'fiado' ? 'subtab-btn--active' : ''
+            }`}
+            onClick={() => setSection('fiado')}
+          >
+            Fiado y Pantalla
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={section === 'scanner'}
+            className={`subtab-btn ${
+              section === 'scanner' ? 'subtab-btn--active' : ''
+            }`}
+            onClick={() => setSection('scanner')}
+          >
+            Lector USB y sonidos
+          </button>
+        </div>
+      </div>
+
+      {section === 'store' && (
+        <>
+      <div className="sheet-band" aria-label="Logo del almacén">
+        <div className="sheet-section-header sheet-section-header--tight">
+          <div>
+            <h3 className="panel-heading">Logo del almacén</h3>
+            <p className="panel-subtitle">
+              Se muestra centrado en la barra superior y en la hoja imprimible
+              A4 del pan. Recomendado: PNG con fondo transparente.
+            </p>
+          </div>
+        </div>
+
+        <div className="store-logo-manager">
+          <div className="store-logo-preview-wrap">
+            <span className="field-label">Vista previa en el encabezado</span>
+            <div className="store-logo-preview-header" aria-hidden="true">
+              <div className="brand brand--centered">
+                {storeConfig.store.logoUrl ? (
+                  <img
+                    src={storeConfig.store.logoUrl}
+                    alt=""
+                    className={`brand-logo-img brand-logo-img--${storeConfig.store.logoSize}`}
+                    onError={(event) => {
+                      event.currentTarget.style.display = 'none';
+                    }}
+                  />
+                ) : (
+                  <span className="brand-mark">
+                    <BrandMarkIcon size={34} />
+                  </span>
+                )}
+                {(!storeConfig.store.logoUrl ||
+                  storeConfig.store.logoShowTitle) && (
+                  <span className="brand-text">
+                    <span className="brand-title">{storeConfig.store.name}</span>
+                    <span className="brand-subtitle">
+                      {storeConfig.store.subtitle}
+                    </span>
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div
+            className={`store-logo-dropzone ${
+              logoDragActive ? 'store-logo-dropzone--active' : ''
+            }`}
+            onDragOver={(event) => {
+              event.preventDefault();
+              if (!logoDragActive) {
+                setLogoDragActive(true);
+              }
+            }}
+            onDragLeave={() => setLogoDragActive(false)}
+            onDrop={handleLogoDrop}
+          >
+            <input
+              ref={logoInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="sr-only"
+              onChange={handleLogoFileInputChange}
+              disabled={isSavingLogo}
+            />
+            <div className="store-logo-dropzone-copy">
+              <strong>
+                {storeConfig.store.logoUrl
+                  ? 'Arrastre un nuevo logo aquí o seleccione un archivo'
+                  : 'Arrastre su logo aquí o seleccione un archivo'}
+              </strong>
+              <span className="field-hint">
+                PNG, WebP o JPG (máx. 12 MB; se ajusta automáticamente).
+              </span>
+            </div>
+            <div className="store-logo-actions">
+              <button
+                type="button"
+                className="btn btn--primary btn--sm"
+                onClick={() => {
+                  if (!activeOperator) {
+                    setLogoError(
+                      'Ingrese su PIN de operador para cambiar el logo.'
+                    );
+                    onRequestOperatorPin(
+                      'Ingrese su PIN de operador para subir el logo del almacén.'
+                    );
+                    return;
+                  }
+                  logoInputRef.current?.click();
+                }}
+                disabled={isSavingLogo}
+              >
+                {isSavingLogo
+                  ? 'Guardando…'
+                  : storeConfig.store.logoUrl
+                    ? 'Cambiar logo'
+                    : 'Subir logo'}
+              </button>
+              {storeConfig.store.logoUrl && (
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => setConfirmRemoveLogoOpen(true)}
+                  disabled={isSavingLogo}
+                >
+                  Quitar logo
+                </button>
+              )}
+            </div>
+          </div>
+
+          {storeConfig.store.logoUrl && (
+            <div className="store-logo-options">
+              <div className="field">
+                <span className="field-label">Tamaño en la barra superior</span>
+                <div
+                  className="segmented-control segmented-control--3"
+                  role="group"
+                  aria-label="Tamaño del logo"
+                >
+                  {(
+                    [
+                      ['compact', 'Chico'],
+                      ['normal', 'Normal'],
+                      ['large', 'Grande'],
+                    ] as const
+                  ).map(([sizeKey, label]) => (
+                    <button
+                      key={sizeKey}
+                      type="button"
+                      className={`segmented-btn ${
+                        storeConfig.store.logoSize === sizeKey
+                          ? 'segmented-btn--active'
+                          : ''
+                      }`}
+                      onClick={() =>
+                        void handleUpdateLogoPreference({ logoSize: sizeKey })
+                      }
+                      disabled={isSavingLogo}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={storeConfig.store.logoShowTitle}
+                  onChange={(event) =>
+                    void handleUpdateLogoPreference({
+                      logoShowTitle: event.target.checked,
+                    })
+                  }
+                  disabled={isSavingLogo}
+                />
+                <span>
+                  Mostrar nombre del almacén junto al logo (desactívelo si el
+                  logo ya trae el texto)
+                </span>
+              </label>
+            </div>
+          )}
+
+          {logoError && (
+            <div className="alert alert--error alert--no-top" role="alert">
+              {logoError}
+            </div>
+          )}
+        </div>
+      </div>
+
       <div className="sheet-band" aria-label="Datos y umbrales del almacén">
         <div className="sheet-section-header sheet-section-header--tight">
           <div>
@@ -892,6 +1334,11 @@ export function SettingsPanel({
         </form>
       </div>
 
+        </>
+      )}
+
+      {section === 'fiado' && (
+        <>
       <div className="sheet-band" aria-label="Configuración de Fiado vecinos">
         <div className="sheet-section-header sheet-section-header--tight">
           <div>
@@ -1028,8 +1475,8 @@ export function SettingsPanel({
             <strong>Foto de fondo del almacén</strong>
             <span className="field-hint">
               {storeBgAvailable
-                ? 'Muestra la fotografía del almacén detrás de las tarjetas con un velo cálido que mantiene alto contraste.'
-                : 'No se encontró la imagen local (store-bg.jpg). Se usa el fondo crema limpio automáticamente.'}
+                ? 'Muestra la foto del almacén con un velo cálido suave que mantiene todo fácil de leer.'
+                : 'No se encontró la foto local (store-bg.jpg). Se usa el fondo crema limpio.'}
             </span>
           </div>
           <span className="preference-switch-wrap">
@@ -1046,14 +1493,19 @@ export function SettingsPanel({
         </label>
       </div>
 
+        </>
+      )}
+
+      {section === 'operators' && (
+        <>
       {!activeOperator && (
         <OperatorGateBanner
           flush
-          message="Active su PIN de operador para agregar personas, cambiar claves PIN o desactivar operadores antiguos."
+          message="Ingrese su PIN para agregar personas, cambiar claves o desactivar cuentas antiguas."
           buttonLabel="Ingresar PIN ahora"
           onRequestPin={() =>
             onRequestOperatorPin(
-              'Ingrese su PIN de operador para administrar la configuración.'
+              'Ingrese su PIN para administrar la configuración.'
             )
           }
         />
@@ -1062,11 +1514,10 @@ export function SettingsPanel({
       <div className="sheet-band sheet-band--flush">
         <div className="sheet-header sheet-header--compact">
           <div>
-            <h3 className="panel-heading">Operadores y claves PIN</h3>
+            <h3 className="panel-heading">Personas y claves PIN</h3>
             <p className="panel-subtitle">
-              Administre quién puede atender la caja y registrar movimientos con
-              su PIN de 4 dígitos. Los operadores desactivados conservan todo su
-              historial.
+              Elija quién puede atender y cerrar caja con su clave de 4 números.
+              Las personas desactivadas conservan todo su historial.
             </p>
           </div>
           <div className="reports-toolbar-actions">
@@ -1077,14 +1528,6 @@ export function SettingsPanel({
             >
               <PlusIcon size={16} />
               <span>Nuevo operador</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn--secondary btn--sm"
-              onClick={() => void loadAllOperators()}
-              disabled={isLoading}
-            >
-              Actualizar lista
             </button>
           </div>
         </div>
@@ -1221,6 +1664,263 @@ export function SettingsPanel({
           </div>
         )}
       </div>
+        </>
+      )}
+
+      {section === 'scanner' && (
+        <>
+          <div className="sheet-band" aria-label="Probador en vivo del lector USB">
+            <div className="sheet-section-header sheet-section-header--tight">
+              <div>
+                <h3 className="panel-heading">Probador en vivo del lector USB</h3>
+                <p className="panel-subtitle">
+                  Escanee cualquier producto aquí (sin hacer clic en ningún
+                  campo) para verificar velocidad, tecla final (Enter/Tab),
+                  teclado Español-Chile y coincidencia en el catálogo.
+                </p>
+              </div>
+              {lastDiagnosticScan && (
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => setLastDiagnosticScan(null)}
+                >
+                  Limpiar prueba
+                </button>
+              )}
+            </div>
+
+            <div
+              className={`scanner-tester-card ${
+                lastDiagnosticScan
+                  ? lastDiagnosticScan.matchedProduct
+                    ? 'scanner-tester-card--ok'
+                    : 'scanner-tester-card--warn'
+                  : ''
+              }`}
+              role="status"
+              aria-live="polite"
+            >
+              {!lastDiagnosticScan ? (
+                <div>
+                  <strong>Listo para probar su lector USB…</strong>
+                  <p className="field-hint" style={{ marginTop: 4 }}>
+                    Apunte el lector a un envase con código de barras y dispare.
+                    Si el lector está bien configurado, aparecerá el diagnóstico
+                    aquí en menos de medio segundo.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="scanner-quick-banner-main">
+                    <span className="pill pill--mono">
+                      {lastDiagnosticScan.meta.code}
+                    </span>
+                    {lastDiagnosticScan.matchedProduct ? (
+                      <>
+                        <strong>
+                          {lastDiagnosticScan.matchedProduct.name}
+                        </strong>
+                        <span className="pill pill--success tabular-nums">
+                          {formatPriceWithUnit(
+                            lastDiagnosticScan.matchedProduct.salePriceClp,
+                            lastDiagnosticScan.matchedProduct.pricingMode
+                          )}
+                        </span>
+                        <span className="pill pill--neutral tabular-nums">
+                          Stock:{' '}
+                          {formatStockAmount(
+                            lastDiagnosticScan.matchedProduct.stockAmount,
+                            lastDiagnosticScan.matchedProduct.pricingMode
+                          )}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="pill pill--warning">
+                        No registrado aún en el catálogo
+                      </span>
+                    )}
+                    {lastDiagnosticScan.meta.layoutCorrected && (
+                      <span className="pill pill--gold">
+                        Teclado es-CL corregido automáticamente
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="scanner-telemetry-grid">
+                    <div className="scanner-telemetry-cell">
+                      <span className="scanner-telemetry-label">
+                        Código recibido
+                      </span>
+                      <span className="scanner-telemetry-value">
+                        {lastDiagnosticScan.meta.rawCode}
+                      </span>
+                    </div>
+                    <div className="scanner-telemetry-cell">
+                      <span className="scanner-telemetry-label">
+                        Velocidad
+                      </span>
+                      <span className="scanner-telemetry-value">
+                        {lastDiagnosticScan.meta.avgKeyMs} ms/tecla
+                      </span>
+                    </div>
+                    <div className="scanner-telemetry-cell">
+                      <span className="scanner-telemetry-label">
+                        Terminador
+                      </span>
+                      <span className="scanner-telemetry-value">
+                        {lastDiagnosticScan.meta.terminator}
+                      </span>
+                    </div>
+                    <div className="scanner-telemetry-cell">
+                      <span className="scanner-telemetry-label">
+                        Hora prueba
+                      </span>
+                      <span className="scanner-telemetry-value">
+                        {lastDiagnosticScan.scannedAt}
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const { code, layoutCorrected } = sanitizeScannerText(
+                    rawTestInput,
+                    { fixChileanHidLayout: true }
+                  );
+                  if (code === '') return;
+                  recordDiagnosticScan(code, {
+                    rawCode: rawTestInput.trim(),
+                    code,
+                    charCount: code.length,
+                    avgKeyMs: 0,
+                    terminator: 'Enter',
+                    layoutCorrected,
+                  });
+                  setRawTestInput('');
+                }}
+                style={{ display: 'flex', gap: 8, marginTop: 4 }}
+              >
+                <input
+                  type="text"
+                  className="input input--mono"
+                  value={rawTestInput}
+                  onChange={(event) => setRawTestInput(event.target.value)}
+                  placeholder="Opcional: probar lectura directa en campo de texto…"
+                  aria-label="Campo manual de prueba de lector USB"
+                />
+                <button
+                  type="submit"
+                  className="btn btn--secondary btn--sm"
+                  disabled={rawTestInput.trim() === ''}
+                >
+                  Probar
+                </button>
+              </form>
+            </div>
+          </div>
+
+          <div
+            className="sheet-band"
+            aria-label="Preferencias de sonido y sensibilidad del lector"
+          >
+            <div className="sheet-section-header sheet-section-header--tight">
+              <div>
+                <h3 className="panel-heading">Sonidos y sensibilidad (este equipo)</h3>
+                <p className="panel-subtitle">
+                  Confirmación sonora sin conexión para atender más rápido sin
+                  mirar la pantalla en cada producto.
+                </p>
+              </div>
+            </div>
+
+            <div className="form-stack">
+              <div className="field">
+                <span className="field-label">Volumen de confirmación</span>
+                <div className="filter-pills">
+                  {(
+                    [
+                      ['normal', 'Normal'],
+                      ['soft', 'Suave'],
+                      ['muted', 'Silenciado'],
+                    ] as const
+                  ).map(([mode, label]) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      className={`chip-btn ${
+                        scannerSoundMode === mode ? 'chip-btn--active' : ''
+                      }`}
+                      onClick={() => {
+                        setScannerSoundMode(mode);
+                        writeScannerSoundMode(mode);
+                        if (mode !== 'muted') {
+                          playScannerTone('scan_ok', mode);
+                        }
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="preset-row" style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() => playScannerTone('scan_ok', scannerSoundMode === 'muted' ? 'normal' : scannerSoundMode)}
+                  >
+                    Probar sonido correcto
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={() => playScannerTone('scan_not_found', scannerSoundMode === 'muted' ? 'normal' : scannerSoundMode)}
+                  >
+                    Probar sonido de alerta
+                  </button>
+                </div>
+              </div>
+
+              <div className="field">
+                <span className="field-label">
+                  Protección contra doble lectura accidental
+                </span>
+                <div className="filter-pills">
+                  {(
+                    [
+                      [120, 'Rápido (120 ms)'],
+                      [180, 'Estándar (180 ms · recomendado)'],
+                      [350, 'Estricto (350 ms)'],
+                    ] as const
+                  ).map(([ms, label]) => (
+                    <button
+                      key={ms}
+                      type="button"
+                      className={`chip-btn ${
+                        scannerBounceMs === ms ? 'chip-btn--active' : ''
+                      }`}
+                      onClick={() => {
+                        setScannerBounceMs(ms);
+                        writeScannerBounceGuardMs(ms);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="field-hint">
+                  Evita que un mismo código se marque dos veces si el gatillo
+                  rebota. Escanear dos productos distintos seguidos nunca se
+                  bloquea.
+                </span>
+              </div>
+            </div>
+          </div>
+        </>
+      )}
 
       {modalMode !== null && (
         <div
@@ -1403,6 +2103,21 @@ export function SettingsPanel({
         onCancel={() => {
           if (!isUpdatingStatus) {
             setPendingStatusChange(null);
+          }
+        }}
+      />
+
+      <ConfirmModal
+        open={confirmRemoveLogoOpen}
+        title="Quitar logo del almacén"
+        message="¿Seguro que desea quitar el logo actual? Se volverá a mostrar el emblema base en la barra superior y en la hoja A4."
+        confirmLabel="Sí, quitar logo"
+        tone="danger"
+        busy={isSavingLogo}
+        onConfirm={() => void handleConfirmRemoveLogo()}
+        onCancel={() => {
+          if (!isSavingLogo) {
+            setConfirmRemoveLogoOpen(false);
           }
         }}
       />
